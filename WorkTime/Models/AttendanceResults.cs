@@ -1,0 +1,143 @@
+namespace WorkTime.Models;
+
+/// <summary>
+/// 单日考勤与薪资计算明细。
+/// </summary>
+public sealed class DailyCalculationResult
+{
+    public required DateOnly Date { get; init; }
+    public required DayKind DayKind { get; init; }
+    public string HolidayName { get; init; } = string.Empty;
+
+    public bool IsBeforeHire { get; init; }
+    public bool IsAfterLeave { get; init; }
+    public bool IsActive => !IsBeforeHire && !IsAfterLeave;
+    public bool IsOnboardingDay { get; init; }
+    public bool IsFullDayLeave { get; init; }
+
+    public TimeSpan? FirstPunch { get; init; }
+    public TimeSpan? LastPunch { get; init; }
+    public IReadOnlyList<LeaveSegment> LeaveSegments { get; init; } = [];
+
+    /// <summary>该日应出勤工时（在职应打卡工作日为 8h，入职首日与非工作日为 0）。</summary>
+    public TimeSpan RequiredWorkTime { get; init; }
+
+    /// <summary>纯打卡有效工时（扣除午休/晚休，精确到秒）。</summary>
+    public TimeSpan PunchedWorkTime { get; init; }
+
+    /// <summary>请假覆盖基准 8h 的有效时长（全天请假为 8h）。</summary>
+    public TimeSpan LeaveCreditedTime { get; init; }
+
+    /// <summary>该日计入工时（Duration(W ∪ L)；全天请假为 8h，入职首日为 0）。</summary>
+    public TimeSpan CreditedWorkTime { get; init; }
+
+    /// <summary>当日工时盈亏（CreditedWorkTime - RequiredWorkTime；正为多出，负为欠工时）。</summary>
+    public TimeSpan NetDelta => CreditedWorkTime - RequiredWorkTime;
+
+    public AnomalyFlags Anomalies { get; init; }
+    public bool AnomalyResolved { get; init; }
+    public bool HasPendingAnomaly => Anomalies != AnomalyFlags.None && !AnomalyResolved;
+
+    /// <summary>请假折算的薪资扣减天数（请假有效时长 / 8h，全天请假为 1.0）。</summary>
+    public decimal LeaveSalaryDeductionDays { get; init; }
+
+    /// <summary>扣除月末净欠工时前，该日对“实际出勤天数”的基础贡献。</summary>
+    public decimal BaseSalaryAttendanceDays { get; init; }
+}
+
+/// <summary>
+/// 今日下班时间推算结果。
+/// </summary>
+public sealed class DepartureRecommendation
+{
+    /// <summary>今日刚好凑满 8h 有效工时的精确下班时间。</summary>
+    public TimeSpan? ExactEightHourDeparture { get; init; }
+
+    /// <summary>兼顾核心工时（17:30 下限，若未被请假覆盖）的满 8h 安全下班时间。</summary>
+    public TimeSpan? SafeEightHourDeparture { get; init; }
+
+    /// <summary>是否因早到导致满 8h 早于 17:30（提示避免核心工时早退）。</summary>
+    public bool EarlyArrivalNeedsCoreHourWait { get; init; }
+
+    /// <summary>补平截至昨日累计净欠工时后的建议下班时间（若昨日有余工时则反映抵扣后时间）。</summary>
+    public TimeSpan? ExactCatchUpDeparture { get; init; }
+
+    /// <summary>兼顾核心工时下限的补平/抵扣后安全下班时间。</summary>
+    public TimeSpan? SafeCatchUpDeparture { get; init; }
+}
+
+/// <summary>
+/// 月度或周度统计汇总。
+/// </summary>
+public sealed class PeriodSummary
+{
+    public required DateOnly StartDate { get; init; }
+    public required DateOnly EndDate { get; init; }
+    public required DateOnly ReferenceToday { get; init; }
+    public required bool IncludeTodayInStats { get; init; }
+
+    public required IReadOnlyList<DailyCalculationResult> Days { get; init; }
+
+    /// <summary>计薪日 = 区间内 Workday（含调休补班） + StatutoryHoliday（仅三倍工资法定节假日）；双休日/调休休息日不计入。</summary>
+    public int PayDays { get; init; }
+
+    /// <summary>在职期间应打卡工作日数（不含入职首日）。</summary>
+    public int ActiveWorkdays { get; init; }
+
+    /// <summary>在职期间的法定节假日数（自动计入实际出勤天数）。</summary>
+    public int ActiveStatutoryHolidays { get; init; }
+
+    /// <summary>区间内满勤总目标工时。</summary>
+    public TimeSpan TargetWorkTime { get; init; }
+
+    /// <summary>截至统计截止点已累计的计入工时。</summary>
+    public TimeSpan CreditedWorkTimeSoFar { get; init; }
+
+    /// <summary>截至统计截止点的工时净盈亏（正=余工时，负=欠工时；默认不含今日）。</summary>
+    public TimeSpan NetBalanceSoFar { get; init; }
+
+    /// <summary>截至统计截止点的欠工时（非负）。</summary>
+    public TimeSpan OwedWorkTimeSoFar => NetBalanceSoFar < TimeSpan.Zero ? NetBalanceSoFar.Negate() : TimeSpan.Zero;
+
+    /// <summary>截至统计截止点的余工时（非负）。</summary>
+    public TimeSpan SurplusWorkTimeSoFar => NetBalanceSoFar > TimeSpan.Zero ? NetBalanceSoFar : TimeSpan.Zero;
+
+    /// <summary>距离满勤还差的总工时（非负）。</summary>
+    public TimeSpan RemainingWorkTimeToFullAttendance { get; init; }
+
+    /// <summary>剩余还需打卡的工作日数（含未完结的今日；不含已请全天假或入职日）。</summary>
+    public int RemainingWorkdaysCount { get; init; }
+
+    /// <summary>均摊到剩余每个工作日需要打满的时长（无剩余工作日时为 null）。</summary>
+    public TimeSpan? AverageDailyWorkTimeNeeded { get; init; }
+
+    /// <summary>请假总扣减天数。</summary>
+    public decimal LeaveDeductionDays { get; init; }
+
+    /// <summary>因净欠工时折算的扣减天数（仅当净盈亏为负时扣减）。</summary>
+    public decimal DeficitDeductionDays { get; init; }
+
+    /// <summary>预期实际出勤天数（未来工作日按满勤预估，扣除请假与当前净欠工时）。</summary>
+    public decimal ExpectedAttendanceDays { get; init; }
+
+    /// <summary>月度薪酬基数（实习津贴 + 住房补贴）。</summary>
+    public decimal MonthlySalaryBase { get; init; }
+
+    /// <summary>预期税前实发报酬（按整月计薪日折算）。</summary>
+    public decimal ExpectedPreTaxPay { get; init; }
+
+    /// <summary>预期预扣个税（按劳务报酬所得预扣预缴规则：≤800免税，800~4000减800按20%，>4000减20%后按分级预扣率）。</summary>
+    public decimal EstimatedTax { get; init; }
+
+    /// <summary>预期税后实际到手报酬（税前报酬 - 预扣个税）。</summary>
+    public decimal EstimatedAfterTaxPay { get; init; }
+
+    /// <summary>尚未处理的考勤异常天数。</summary>
+    public int PendingAnomalyCount { get; init; }
+
+    /// <summary>工时完成百分比（0~100+）。</summary>
+    public double WorkTimeCompletionPercent =>
+        TargetWorkTime > TimeSpan.Zero
+            ? Math.Round(CreditedWorkTimeSoFar.TotalSeconds / TargetWorkTime.TotalSeconds * 100.0, 1)
+            : 100.0;
+}

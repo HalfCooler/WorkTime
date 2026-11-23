@@ -1,0 +1,89 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:WorkTime.ViewModels"
+             x:Class="WorkTime.Views.MainView"
+             x:DataType="vm:MainViewModel">
+  <SplitView IsPaneOpen="{Binding IsPaneOpen, Mode=TwoWay}"
+             DisplayMode="Overlay"
+             OpenPaneLength="250"
+             PanePlacement="Left">
+    <SplitView.Pane>
+      <Border Padding="16,24,16,16"
+              Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+              BorderThickness="0,0,1,0">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="6,0,0,20">
+            <TextBlock Text="WorkTime" FontSize="22" FontWeight="Bold" />
+            <TextBlock Text="个人考勤与工时助手" Classes="muted" />
+          </StackPanel>
+
+          <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="6,12,0,0">
+            <TextBlock Text="考勤日：05:00 - 次日 04:59" Classes="muted" />
+            <TextBlock Text="核心工时：9:00-12:00 / 13:30-17:30" Classes="muted" />
+          </StackPanel>
+
+          <StackPanel Spacing="6">
+            <Button Classes="nav-item"
+                    Command="{Binding NavigateToCommand}"
+                    CommandParameter="Today"
+                    Content="⏱  今日打卡" />
+            <Button Classes="nav-item"
+                    Command="{Binding NavigateToCommand}"
+                    CommandParameter="Calendar"
+                    Content="📅  考勤日历" />
+            <Button Classes="nav-item"
+                    Command="{Binding NavigateToCommand}"
+                    CommandParameter="Stats"
+                    Content="📊  工时与报酬" />
+            <Button Classes="nav-item"
+                    Command="{Binding NavigateToCommand}"
+                    CommandParameter="Profile"
+                    Content="👤  个人档案与数据" />
+          </StackPanel>
+        </DockPanel>
+      </Border>
+    </SplitView.Pane>
+
+    <DockPanel>
+      <!-- 顶部栏 -->
+      <Border DockPanel.Dock="Top"
+              Padding="12,10"
+              Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+              BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+              BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+          <Button Grid.Column="0"
+                  Command="{Binding TogglePaneCommand}"
+                  Content="☰"
+                  FontSize="18"
+                  Padding="10,6"
+                  CornerRadius="8"
+                  Background="Transparent" />
+
+          <TextBlock Grid.Column="1"
+                     Text="{Binding CurrentPageTitle}"
+                     FontSize="18"
+                     FontWeight="SemiBold"
+                     VerticalAlignment="Center"
+                     Margin="8,0,0,0" />
+
+          <Border Grid.Column="2"
+                  IsVisible="{Binding HasAnomalyBadge}"
+                  Background="#FEE2E2"
+                  CornerRadius="12"
+                  Padding="10,4"
+                  VerticalAlignment="Center">
+            <TextBlock Text="{Binding AnomalyBadgeText}"
+                       Foreground="#DC2626"
+                       FontSize="12"
+                       FontWeight="SemiBold" />
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- 主内容区域 -->
+      <ContentControl Content="{Binding CurrentPage}" />
+    </DockPanel>
+  </SplitView>
+</UserControl>

@@ -1,0 +1,14 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:WorkTime.ViewModels"
+        xmlns:views="using:WorkTime.Views"
+        x:Class="WorkTime.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Icon="/Assets/avalonia-logo.ico"
+        Title="WorkTime 个人考勤"
+        Width="430"
+        Height="860"
+        MinWidth="360"
+        MinHeight="640">
+  <views:MainView />
+</Window>

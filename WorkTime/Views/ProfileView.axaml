@@ -1,0 +1,103 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:WorkTime.ViewModels"
+             xmlns:conv="using:WorkTime.Converters"
+             x:Class="WorkTime.Views.ProfileView"
+             x:DataType="vm:ProfileViewModel">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="14" Spacing="12">
+
+      <!-- 个人实习档案 -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="实习生个人档案" Classes="card-title" />
+
+          <StackPanel Spacing="4">
+            <TextBlock Text="入职日期（YYYY-MM-DD，入职首日免打卡且不计津贴）" Classes="muted" />
+            <TextBox Text="{Binding HireDateInput}" PlaceholderText="2026-10-15" />
+          </StackPanel>
+
+          <CheckBox IsChecked="{Binding HasLeaveDate}" Content="设置离职日期（可选）" />
+          <StackPanel Spacing="4" IsVisible="{Binding HasLeaveDate}">
+            <TextBlock Text="离职日期（YYYY-MM-DD）" Classes="muted" />
+            <TextBox Text="{Binding LeaveDateInput}" PlaceholderText="2027-01-15" />
+          </StackPanel>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <StackPanel Grid.Column="0" Spacing="4">
+              <TextBlock Text="实习津贴（月薪税前 CNY）" Classes="muted" />
+              <TextBox Text="{Binding MonthlyAllowanceInput}" PlaceholderText="9000" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="4">
+              <TextBlock Text="住房补贴（异地实习 CNY）" Classes="muted" />
+              <TextBox Text="{Binding HousingSubsidyInput}" PlaceholderText="0" />
+            </StackPanel>
+          </Grid>
+
+          <TextBlock Text="{Binding TotalBasePreview}" FontWeight="SemiBold" Foreground="#16A34A" />
+
+          <Button Classes="primary"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding SaveProfileCommand}"
+                  Content="保存个人档案" />
+
+          <TextBlock Text="{Binding ProfileStatusMessage}"
+                     IsVisible="{Binding ProfileStatusMessage, Converter={x:Static conv:StringNotEmptyConverter.Instance}}"
+                     Foreground="#2563EB" FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- 法定节假日日历同步 -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="中国法定节假日日历" Classes="card-title" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBox Grid.Column="0" Text="{Binding SyncYearInput}" PlaceholderText="年份，如 2026 或 2027" />
+            <Button Grid.Column="1" Classes="primary"
+                    IsEnabled="{Binding !IsSyncingHolidays}"
+                    Command="{Binding SyncHolidaysCommand}"
+                    Content="联网同步" />
+          </Grid>
+          <TextBlock Text="{Binding HolidaySyncStatus}" Classes="muted" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- SQLite 本地数据与 JSON 导入导出 -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="数据备份与恢复（JSON）" Classes="card-title" />
+          <TextBlock Text="{Binding DatabasePathDisplay, StringFormat='SQLite 路径：{0}'}"
+                     Classes="muted" TextWrapping="Wrap" />
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="primary"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding ExportBackupCommand}"
+                    Content="导出 JSON 备份" />
+            <Button Grid.Column="1" Classes="subtle"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding LoadLatestBackupFileCommand}"
+                    Content="读取最新备份文件" />
+          </Grid>
+
+          <TextBox Text="{Binding BackupJsonText}"
+                   AcceptsReturn="True"
+                   TextWrapping="Wrap"
+                   MinHeight="140"
+                   MaxHeight="240"
+                   PlaceholderText="导出后的 JSON 会显示在此处，也可直接粘贴备份 JSON 点击下方按钮导入恢复..." />
+
+          <Button Classes="accent-green"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding ImportBackupFromTextCommand}"
+                  Content="从上方 JSON 导入并覆盖当前数据" />
+
+          <TextBlock Text="{Binding BackupStatusMessage}"
+                     IsVisible="{Binding BackupStatusMessage, Converter={x:Static conv:StringNotEmptyConverter.Instance}}"
+                     Foreground="#2563EB" FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

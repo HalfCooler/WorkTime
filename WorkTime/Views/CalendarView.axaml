@@ -1,0 +1,160 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:WorkTime.ViewModels"
+             xmlns:conv="using:WorkTime.Converters"
+             x:Class="WorkTime.Views.CalendarView"
+             x:DataType="vm:CalendarViewModel">
+  <UserControl.Resources>
+    <conv:BoolToBrushConverter x:Key="SelectedBorderBrush" TrueBrush="#2563EB" FalseBrush="Transparent" />
+  </UserControl.Resources>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="14" Spacing="12">
+
+      <!-- 顶部周期切换 -->
+      <Border Classes="card" Padding="12">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+            <Button Grid.Column="0" Classes="subtle" Command="{Binding PreviousPeriodCommand}" Content="◀" />
+            <TextBlock Grid.Column="1" Text="{Binding PeriodHeaderText}"
+                       FontSize="16" FontWeight="Bold"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Button Grid.Column="2" Classes="subtle" Command="{Binding NextPeriodCommand}" Content="▶" />
+            <Button Grid.Column="3" Classes="subtle" Command="{Binding GoToTodayCommand}" Content="今" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="subtle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding SwitchToMonthViewCommand}" Content="月视图" />
+            <Button Grid.Column="1" Classes="subtle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding SwitchToWeekViewCommand}" Content="周视图" />
+          </Grid>
+
+          <!-- 星期表头 -->
+          <UniformGrid Columns="7" Margin="0,4,0,0">
+            <TextBlock Text="一" HorizontalAlignment="Center" Classes="muted" />
+            <TextBlock Text="二" HorizontalAlignment="Center" Classes="muted" />
+            <TextBlock Text="三" HorizontalAlignment="Center" Classes="muted" />
+            <TextBlock Text="四" HorizontalAlignment="Center" Classes="muted" />
+            <TextBlock Text="五" HorizontalAlignment="Center" Classes="muted" />
+            <TextBlock Text="六" HorizontalAlignment="Center" Classes="muted" />
+            <TextBlock Text="日" HorizontalAlignment="Center" Classes="muted" />
+          </UniformGrid>
+
+          <!-- 日历格子 -->
+          <ItemsControl ItemsSource="{Binding DayCells}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="7" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:CalendarDayCellViewModel">
+                <Button Padding="2" Margin="2"
+                        Background="Transparent"
+                        HorizontalAlignment="Stretch"
+                        Command="{Binding $parent[UserControl].((vm:CalendarViewModel)DataContext).SelectDayCommand}"
+                        CommandParameter="{Binding}">
+                  <Border CornerRadius="8"
+                          Padding="3,5"
+                          Opacity="{Binding CellOpacity}"
+                          BorderThickness="2"
+                          BorderBrush="{Binding IsSelected, Converter={StaticResource SelectedBorderBrush}}"
+                          Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                    <StackPanel HorizontalAlignment="Center" Spacing="2">
+                      <TextBlock Text="{Binding DayNumberText}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                      <Border Width="6" Height="6" CornerRadius="3"
+                              Background="{Binding StatusColor, Converter={x:Static conv:HexToBrushConverter.Instance}}"
+                              HorizontalAlignment="Center" />
+                      <TextBlock Text="{Binding ShortTag}" FontSize="10" HorizontalAlignment="Center" Opacity="0.85" />
+                      <TextBlock Text="{Binding HoursText}" FontSize="9" HorizontalAlignment="Center" Opacity="0.7" />
+                    </StackPanel>
+                  </Border>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+      <!-- 选中日期编辑卡片 -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="{Binding SelectedDateHeader}" Classes="card-title" />
+          <TextBlock Text="{Binding SelectedDaySummaryText}" Classes="muted" TextWrapping="Wrap" />
+
+          <Border IsVisible="{Binding SelectedDayHasAnomalies}"
+                  Background="#FEF2F2" CornerRadius="8" Padding="10,6">
+            <StackPanel Spacing="4">
+              <TextBlock Text="{Binding SelectedDayAnomalyText}" Foreground="#DC2626" FontSize="12" TextWrapping="Wrap" />
+              <CheckBox IsChecked="{Binding EditAnomalyResolved}" Content="已处理此日考勤异常" Foreground="#991B1B" />
+            </StackPanel>
+          </Border>
+
+          <CheckBox IsChecked="{Binding EditIsFullDayLeave}" Content="全天请假（计满勤工时，薪资扣 1 天）" />
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <StackPanel Grid.Column="0" Spacing="4">
+              <TextBlock Text="首次打卡" Classes="muted" />
+              <TextBox Text="{Binding EditFirstPunch}" PlaceholderText="08:00:00" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="4">
+              <TextBlock Text="末次打卡（支持次日）" Classes="muted" />
+              <TextBox Text="{Binding EditLastPunch}" PlaceholderText="17:30:00" />
+            </StackPanel>
+          </Grid>
+
+          <TextBox Text="{Binding EditNote}" PlaceholderText="当日备注（可选）" />
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="primary"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding SaveSelectedDayCommand}" Content="保存当日记录" />
+            <Button Grid.Column="1" Classes="subtle"
+                    Command="{Binding ClearSelectedDayRecordCommand}" Content="清除记录" />
+          </Grid>
+
+          <!-- 当日部分请假编辑 -->
+          <Separator Margin="0,4" />
+          <TextBlock Text="部分请假时段" FontWeight="SemiBold" FontSize="13" />
+          <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="6">
+            <TextBox Grid.Column="0" Text="{Binding EditLeaveStart}" PlaceholderText="10:00" />
+            <TextBox Grid.Column="1" Text="{Binding EditLeaveEnd}" PlaceholderText="12:00" />
+            <Button Grid.Column="2" Classes="subtle" Command="{Binding AddLeaveToSelectedDayCommand}" Content="添加" />
+          </Grid>
+
+          <ItemsControl ItemsSource="{Binding SelectedDayLeaves}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:LeaveSegmentItemViewModel">
+                <Border Margin="0,4,0,0" Padding="8,6" CornerRadius="8"
+                        Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding RangeText}" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Classes="subtle" Content="删除"
+                            Command="{Binding $parent[UserControl].((vm:CalendarViewModel)DataContext).RemoveLeaveFromSelectedDayCommand}"
+                            CommandParameter="{Binding}" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- 手动覆盖日期类型 -->
+          <Separator Margin="0,4" />
+          <TextBlock Text="{Binding SelectedDayOverrideText}" Classes="muted" />
+          <WrapPanel Orientation="Horizontal">
+            <Button Classes="subtle" Margin="0,0,6,6" Command="{Binding OverrideDayKindCommand}" CommandParameter="Workday" Content="设为工作日/补班" />
+            <Button Classes="subtle" Margin="0,0,6,6" Command="{Binding OverrideDayKindCommand}" CommandParameter="StatutoryHoliday" Content="设为法定节假日(3倍)" />
+            <Button Classes="subtle" Margin="0,0,6,6" Command="{Binding OverrideDayKindCommand}" CommandParameter="Weekend" Content="设为双休日/调休" />
+            <Button Classes="subtle" Margin="0,0,6,6" Command="{Binding OverrideDayKindCommand}" CommandParameter="Reset" Content="恢复默认" />
+          </WrapPanel>
+
+          <TextBlock Text="{Binding FeedbackMessage}"
+                     IsVisible="{Binding FeedbackMessage, Converter={x:Static conv:StringNotEmptyConverter.Instance}}"
+                     Foreground="#2563EB" FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

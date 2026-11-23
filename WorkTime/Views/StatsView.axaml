@@ -1,0 +1,153 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:WorkTime.ViewModels"
+             xmlns:conv="using:WorkTime.Converters"
+             x:Class="WorkTime.Views.StatsView"
+             x:DataType="vm:StatsViewModel">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="14" Spacing="12">
+
+      <!-- 周期切换与口径开关 -->
+      <Border Classes="card" Padding="12">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+            <Button Grid.Column="0" Classes="subtle" Command="{Binding PreviousPeriodCommand}" Content="◀" />
+            <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <TextBlock Text="{Binding PeriodTitle}" FontSize="16" FontWeight="Bold" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding ScopeBadgeText}" Classes="muted" HorizontalAlignment="Center" />
+            </StackPanel>
+            <Button Grid.Column="2" Classes="subtle" Command="{Binding NextPeriodCommand}" Content="▶" />
+            <Button Grid.Column="3" Classes="subtle" Command="{Binding JumpToCurrentCommand}" Content="今" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="subtle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding SwitchToMonthlyCommand}" Content="按月查看" />
+            <Button Grid.Column="1" Classes="subtle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                    Command="{Binding SwitchToWeeklyCommand}" Content="按周查看" />
+          </Grid>
+
+          <CheckBox IsChecked="{Binding IncludeTodayInStats}"
+                    Content="将今日纳入欠工时统计（默认当天先不算）" />
+        </StackPanel>
+      </Border>
+
+      <!-- 工时进度卡片 -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="周期工时进度" Classes="card-title" />
+            <TextBlock Grid.Column="1" Text="{Binding CompletionPercentText}" FontWeight="Bold" Foreground="#2563EB" />
+          </Grid>
+
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding CompletionPercent}" Height="10" CornerRadius="5" />
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="已计入工时" Classes="muted" />
+              <TextBlock Text="{Binding CreditedWorkTimeDisplay}" FontSize="16" FontWeight="Bold" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="2">
+              <TextBlock Text="周期目标工时" Classes="muted" />
+              <TextBlock Text="{Binding TargetWorkTimeDisplay}" FontSize="16" FontWeight="Bold" />
+            </StackPanel>
+          </Grid>
+
+          <Border CornerRadius="10" Padding="12"
+                  Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding NetBalanceLabel}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1"
+                         Text="{Binding NetBalanceDisplay}"
+                         Foreground="{Binding NetBalanceColor, Converter={x:Static conv:HexToBrushConverter.Instance}}"
+                         FontSize="16" FontWeight="Bold" />
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- 当月满勤均摊与预期报酬 -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="{Binding MonthScopeLabel}" Classes="card-title" />
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <Border Grid.Column="0" CornerRadius="10" Padding="10"
+                    Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+              <StackPanel Spacing="2">
+                <TextBlock Text="距当月满勤还差" Classes="muted" />
+                <TextBlock Text="{Binding RemainingWorkTimeDisplay}" FontSize="15" FontWeight="Bold" />
+                <TextBlock Text="{Binding RemainingWorkdaysText}" Classes="muted" />
+              </StackPanel>
+            </Border>
+            <Border Grid.Column="1" CornerRadius="10" Padding="10"
+                    Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+              <StackPanel Spacing="2">
+                <TextBlock Text="后续日均需打卡" Classes="muted" />
+                <TextBlock Text="{Binding AverageDailyNeededDisplay}" FontSize="15" FontWeight="Bold" Foreground="#2563EB" />
+                <TextBlock Text="含未完结的今日" Classes="muted" />
+              </StackPanel>
+            </Border>
+          </Grid>
+
+          <Separator Margin="0,4" />
+
+          <StackPanel Spacing="6">
+            <TextBlock Text="本月预期税后到手" Classes="muted" />
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding EstimatedAfterTaxPayDisplay}" FontSize="28" FontWeight="Bold" Foreground="#16A34A" />
+              <TextBlock Grid.Column="1" Text="{Binding AttendanceRatioText}" VerticalAlignment="Bottom" Classes="muted" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+              <Border Grid.Column="0" CornerRadius="8" Padding="10,8"
+                      Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="预期税前津贴" Classes="muted" />
+                  <TextBlock Text="{Binding ExpectedPreTaxPayDisplay}" FontSize="15" FontWeight="SemiBold" />
+                </StackPanel>
+              </Border>
+              <Border Grid.Column="1" CornerRadius="8" Padding="10,8"
+                      Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="预扣个税" Classes="muted" />
+                  <TextBlock Text="{Binding EstimatedTaxDisplay}" FontSize="15" FontWeight="SemiBold" Foreground="#D97706" />
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <TextBlock Text="{Binding SalaryBaseBreakdownText}" Classes="muted" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding PayDaysBreakdownText}" Classes="muted" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding ActualAttendanceBreakdownText}" Classes="muted" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding TaxBreakdownText}" Classes="muted" TextWrapping="Wrap" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- 考勤异常待处理列表 -->
+      <Border Classes="card">
+        <StackPanel Spacing="8">
+          <TextBlock Text="{Binding PendingAnomalyHeader}" Classes="card-title" />
+          <ItemsControl ItemsSource="{Binding PendingAnomalies}" IsVisible="{Binding HasPendingAnomalies}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:AnomalyItemViewModel">
+                <Border Margin="0,4,0,0" Padding="10,8" CornerRadius="8" Background="#FEF2F2">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="{Binding DateText}" FontWeight="SemiBold" Foreground="#991B1B" />
+                      <TextBlock Text="{Binding ReasonText}" FontSize="12" Foreground="#DC2626" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="subtle" Content="已处理" VerticalAlignment="Center"
+                            Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).MarkAnomalyResolvedCommand}"
+                            CommandParameter="{Binding}" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
