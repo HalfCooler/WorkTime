@@ -54,6 +54,11 @@ public partial class TodayViewModel : ViewModelBase
     [ObservableProperty] private bool _anomalyResolved;
     [ObservableProperty] private bool _hasAnomalies;
     [ObservableProperty] private string _anomalySummaryText = string.Empty;
+    [ObservableProperty] private string _anomalyBannerBackground = "#FEF2F2";
+    [ObservableProperty] private string _anomalyBannerBorder = "#FECACA";
+    [ObservableProperty] private string _anomalyBannerForeground = "#DC2626";
+    [ObservableProperty] private string _anomalyCheckboxForeground = "#991B1B";
+    [ObservableProperty] private string _anomalyCheckboxText = "已在公司系统处理此考勤异常";
 
     [ObservableProperty] private string _newLeaveStartInput = "08:00";
     [ObservableProperty] private string _newLeaveEndInput = "10:00";
@@ -154,7 +159,7 @@ public partial class TodayViewModel : ViewModelBase
             : "本月已无剩余待打卡工作日";
 
         // 建议下班时间推算
-        var recommendation = _state.Calculator.RecommendDeparture(record, monthSummary.NetBalanceSoFar);
+        var recommendation = _state.Calculator.RecommendDeparture(record, monthSummary.NetBalanceSoFar, _state.Profile.RuleConfig);
         EightHourDepartureDisplay = recommendation.SafeEightHourDeparture.HasValue
             ? TimeInterval.FormatOffset(recommendation.SafeEightHourDeparture)
             : "--:--:--";
@@ -162,20 +167,39 @@ public partial class TodayViewModel : ViewModelBase
             ? TimeInterval.FormatOffset(recommendation.SafeCatchUpDeparture)
             : "--:--:--";
 
+        var hints = new List<string>();
         if (recommendation.EarlyArrivalNeedsCoreHourWait && recommendation.ExactEightHourDeparture.HasValue)
         {
-            HasCoreHourHint = true;
-            CoreHourHint = $"早到满 8h 时间为 {TimeInterval.FormatOffset(recommendation.ExactEightHourDeparture)}，但核心工时至 17:30，建议不早于 17:30 下班。";
+            hints.Add($"早到满 8h 时间为 {TimeInterval.FormatOffset(recommendation.ExactEightHourDeparture)}，但核心工时至 17:30，建议不早于 17:30 下班。");
+        }
+
+        if (recommendation.TodayLateAnomalyDuration > TimeSpan.Zero)
+        {
+            hints.Add($"今日迟到异常 {TimeInterval.FormatDuration(recommendation.TodayLateAnomalyDuration)} 不计入欠工时（无法靠加班抵消，需请假/补卡处理）；下班时间按非异常工时推算。");
+        }
+
+        HasCoreHourHint = hints.Count > 0;
+        CoreHourHint = string.Join("\n", hints);
+
+        // 异常/请假流程提醒（非全天请假弱化提醒样式，处理后按正常请假计）
+        HasAnomalies = todayCalc.Anomalies != AnomalyFlags.None;
+        AnomalySummaryText = FormatAnomalies(todayCalc.Anomalies, todayCalc.AnomalyDuration);
+        if (todayCalc.IsOnlyPartialLeaveReminder)
+        {
+            AnomalyBannerBackground = "#FFFBEB";
+            AnomalyBannerBorder = "#FDE68A";
+            AnomalyBannerForeground = "#B45309";
+            AnomalyCheckboxForeground = "#92400E";
+            AnomalyCheckboxText = "已在公司系统处理此请假流程";
         }
         else
         {
-            HasCoreHourHint = false;
-            CoreHourHint = string.Empty;
+            AnomalyBannerBackground = "#FEF2F2";
+            AnomalyBannerBorder = "#FECACA";
+            AnomalyBannerForeground = "#DC2626";
+            AnomalyCheckboxForeground = "#991B1B";
+            AnomalyCheckboxText = "已在公司系统处理此考勤异常";
         }
-
-        // 异常提示
-        HasAnomalies = todayCalc.Anomalies != AnomalyFlags.None;
-        AnomalySummaryText = FormatAnomalies(todayCalc.Anomalies);
 
         UpdateLiveClockAndElapsed();
     }
@@ -442,19 +466,31 @@ public partial class TodayViewModel : ViewModelBase
         }
     }
 
-    public static string FormatAnomalies(AnomalyFlags flags)
+    public static string FormatAnomalies(AnomalyFlags flags, TimeSpan anomalyDuration = default)
     {
         if (flags == AnomalyFlags.None)
         {
             return string.Empty;
         }
 
+        if (flags == AnomalyFlags.PartialLeave)
+        {
+            return "请假流程提醒：非全天请假（需在公司系统处理，处理后按正常请假计）";
+        }
+
         var parts = new List<string>();
         if (flags.HasFlag(AnomalyFlags.Late)) parts.Add("9:00 后迟到");
         if (flags.HasFlag(AnomalyFlags.EarlyLeave)) parts.Add("17:30 前早退");
         if (flags.HasFlag(AnomalyFlags.MissingPunch)) parts.Add("缺卡");
-        if (flags.HasFlag(AnomalyFlags.PartialLeave)) parts.Add("非全天请假异常");
-        return "待处理考勤异常：" + string.Join("、", parts);
+        if (flags.HasFlag(AnomalyFlags.PartialLeave)) parts.Add("非全天请假待确认");
+
+        var text = "待处理考勤异常：" + string.Join("、", parts);
+        if (anomalyDuration > TimeSpan.Zero)
+        {
+            text += $"（异常时段 {TimeInterval.FormatDuration(anomalyDuration)} 不计入欠工时）";
+        }
+
+        return text;
     }
 
     public static string FormatChineseWeekDay(DayOfWeek dayOfWeek) => dayOfWeek switch

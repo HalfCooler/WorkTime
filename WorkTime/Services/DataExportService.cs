@@ -6,7 +6,7 @@ namespace WorkTime.Services;
 
 public sealed class WorkTimeBackupDto
 {
-    public int SchemaVersion { get; set; } = 2;
+    public int SchemaVersion { get; set; } = 3;
     public DateTimeOffset ExportedAt { get; set; } = DateTimeOffset.Now;
     public InternProfile Profile { get; set; } = new();
     public List<DailyAttendance> Records { get; set; } = [];
@@ -28,7 +28,7 @@ public static class DataExportService
     {
         var dto = new WorkTimeBackupDto
         {
-            SchemaVersion = 2,
+            SchemaVersion = 3,
             ExportedAt = DateTimeOffset.Now,
             Profile = database.GetProfile(),
             Records = database.GetAllAttendance(),
@@ -47,6 +47,8 @@ public static class DataExportService
         {
             throw new InvalidDataException("备份文件缺少个人档案数据。");
         }
+
+        dto.Profile.RuleConfig ??= AttendanceRuleConfig.CreateDefault();
 
         var holidays = dto.HolidayOverrides ?? [];
         if (dto.SchemaVersion < 2)

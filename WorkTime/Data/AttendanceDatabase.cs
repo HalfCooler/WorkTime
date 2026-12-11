@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using WorkTime.Models;
 
@@ -9,6 +10,11 @@ namespace WorkTime.Data;
 /// </summary>
 public sealed class AttendanceDatabase
 {
+    private static readonly JsonSerializerOptions RuleJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly string _connectionString;
 
     public string DatabasePath { get; }
@@ -61,7 +67,8 @@ public sealed class AttendanceDatabase
                 hire_date TEXT NOT NULL,
                 leave_date TEXT NULL,
                 monthly_allowance TEXT NOT NULL,
-                housing_subsidy TEXT NOT NULL
+                housing_subsidy TEXT NOT NULL,
+                rule_config_json TEXT NULL
             );
 
             CREATE TABLE IF NOT EXISTS daily_attendance (
@@ -78,6 +85,7 @@ public sealed class AttendanceDatabase
                 work_date TEXT NOT NULL,
                 start_seconds INTEGER NOT NULL,
                 end_seconds INTEGER NOT NULL,
+                kind INTEGER NOT NULL DEFAULT 0,
                 note TEXT NOT NULL DEFAULT ''
             );
 
@@ -104,14 +112,65 @@ public sealed class AttendanceDatabase
                 PRAGMA user_version = 2;
                 """;
             migrateCmd.ExecuteNonQuery();
+            userVersion = 2;
+        }
+
+        // Schema v3 迁移：为 intern_profile 增加可配置考勤规则 JSON 列，为 leave_segment 增加 kind 列（请假/外出公干）
+        if (userVersion < 3)
+        {
+            EnsureColumnExists(conn, "intern_profile", "rule_config_json", "TEXT NULL");
+            EnsureColumnExists(conn, "leave_segment", "kind", "INTEGER NOT NULL DEFAULT 0");
+
+            using var v3Cmd = conn.CreateCommand();
+            v3Cmd.CommandText = "PRAGMA user_version = 3;";
+            v3Cmd.ExecuteNonQuery();
         }
     }
+
+    private static void EnsureColumnExists(SqliteConnection conn, string tableName, string columnName, string columnDefinition)
+    {
+        using var checkCmd = conn.CreateCommand();
+        checkCmd.CommandText = $"PRAGMA table_info({tableName});";
+        using var reader = checkCmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        using var alterCmd = conn.CreateCommand();
+        alterCmd.CommandText = $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnDefinition};";
+        alterCmd.ExecuteNonQuery();
+    }
+
+    private static AttendanceRuleConfig DeserializeRuleConfig(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return AttendanceRuleConfig.CreateDefault();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<AttendanceRuleConfig>(json, RuleJsonOptions)
+                   ?? AttendanceRuleConfig.CreateDefault();
+        }
+        catch
+        {
+            return AttendanceRuleConfig.CreateDefault();
+        }
+    }
+
+    private static string SerializeRuleConfig(AttendanceRuleConfig? config)
+        => JsonSerializer.Serialize(config ?? AttendanceRuleConfig.CreateDefault(), RuleJsonOptions);
 
     public InternProfile GetProfile()
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT hire_date, leave_date, monthly_allowance, housing_subsidy FROM intern_profile WHERE id = 1;";
+        cmd.CommandText = "SELECT hire_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json FROM intern_profile WHERE id = 1;";
         using var reader = cmd.ExecuteReader();
         if (reader.Read())
         {
@@ -123,7 +182,8 @@ public sealed class AttendanceDatabase
                     ? null
                     : DateOnly.ParseExact(reader.GetString(1), "yyyy-MM-dd", CultureInfo.InvariantCulture),
                 MonthlyAllowance = decimal.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
-                HousingSubsidy = decimal.Parse(reader.GetString(3), CultureInfo.InvariantCulture)
+                HousingSubsidy = decimal.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
+                RuleConfig = DeserializeRuleConfig(reader.IsDBNull(4) ? null : reader.GetString(4))
             };
         }
 
@@ -133,7 +193,8 @@ public sealed class AttendanceDatabase
             HireDate = DateOnly.FromDateTime(DateTime.Today),
             LeaveDate = null,
             MonthlyAllowance = 9000m,
-            HousingSubsidy = 0m
+            HousingSubsidy = 0m,
+            RuleConfig = AttendanceRuleConfig.CreateDefault()
         };
         SaveProfile(defaultProfile);
         return defaultProfile;
@@ -144,13 +205,14 @@ public sealed class AttendanceDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO intern_profile (id, hire_date, leave_date, monthly_allowance, housing_subsidy)
-            VALUES (1, $hireDate, $leaveDate, $allowance, $subsidy)
+            INSERT INTO intern_profile (id, hire_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json)
+            VALUES (1, $hireDate, $leaveDate, $allowance, $subsidy, $ruleJson)
             ON CONFLICT(id) DO UPDATE SET
                 hire_date = excluded.hire_date,
                 leave_date = excluded.leave_date,
                 monthly_allowance = excluded.monthly_allowance,
-                housing_subsidy = excluded.housing_subsidy;
+                housing_subsidy = excluded.housing_subsidy,
+                rule_config_json = excluded.rule_config_json;
             """;
         cmd.Parameters.AddWithValue("$hireDate", profile.HireDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$leaveDate",
@@ -159,6 +221,7 @@ public sealed class AttendanceDatabase
                 : DBNull.Value);
         cmd.Parameters.AddWithValue("$allowance", profile.MonthlyAllowance.ToString(CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$subsidy", profile.HousingSubsidy.ToString(CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$ruleJson", SerializeRuleConfig(profile.RuleConfig));
         cmd.ExecuteNonQuery();
     }
 
@@ -206,7 +269,7 @@ public sealed class AttendanceDatabase
         using (var segCmd = conn.CreateCommand())
         {
             segCmd.CommandText = """
-                SELECT id, work_date, start_seconds, end_seconds, note
+                SELECT id, work_date, start_seconds, end_seconds, kind, note
                 FROM leave_segment
                 WHERE work_date >= $start AND work_date <= $end
                 ORDER BY work_date, start_seconds;
@@ -230,7 +293,8 @@ public sealed class AttendanceDatabase
                     WorkDate = date,
                     StartOffset = TimeSpan.FromSeconds(reader.GetInt64(2)),
                     EndOffset = TimeSpan.FromSeconds(reader.GetInt64(3)),
-                    Note = reader.GetString(4)
+                    Kind = (LeaveSegmentKind)reader.GetInt32(4),
+                    Note = reader.GetString(5)
                 });
             }
         }
@@ -378,13 +442,14 @@ public sealed class AttendanceDatabase
         {
             profCmd.Transaction = tx;
             profCmd.CommandText = """
-                INSERT INTO intern_profile (id, hire_date, leave_date, monthly_allowance, housing_subsidy)
-                VALUES (1, $hireDate, $leaveDate, $allowance, $subsidy)
+                INSERT INTO intern_profile (id, hire_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json)
+                VALUES (1, $hireDate, $leaveDate, $allowance, $subsidy, $ruleJson)
                 ON CONFLICT(id) DO UPDATE SET
                     hire_date = excluded.hire_date,
                     leave_date = excluded.leave_date,
                     monthly_allowance = excluded.monthly_allowance,
-                    housing_subsidy = excluded.housing_subsidy;
+                    housing_subsidy = excluded.housing_subsidy,
+                    rule_config_json = excluded.rule_config_json;
                 """;
             profCmd.Parameters.AddWithValue("$hireDate", profile.HireDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             profCmd.Parameters.AddWithValue("$leaveDate",
@@ -393,6 +458,7 @@ public sealed class AttendanceDatabase
                     : DBNull.Value);
             profCmd.Parameters.AddWithValue("$allowance", profile.MonthlyAllowance.ToString(CultureInfo.InvariantCulture));
             profCmd.Parameters.AddWithValue("$subsidy", profile.HousingSubsidy.ToString(CultureInfo.InvariantCulture));
+            profCmd.Parameters.AddWithValue("$ruleJson", SerializeRuleConfig(profile.RuleConfig));
             profCmd.ExecuteNonQuery();
         }
 
@@ -464,12 +530,13 @@ public sealed class AttendanceDatabase
             using var insSeg = conn.CreateCommand();
             insSeg.Transaction = tx;
             insSeg.CommandText = """
-                INSERT INTO leave_segment (work_date, start_seconds, end_seconds, note)
-                VALUES ($date, $start, $end, $note);
+                INSERT INTO leave_segment (work_date, start_seconds, end_seconds, kind, note)
+                VALUES ($date, $start, $end, $kind, $note);
                 """;
             insSeg.Parameters.AddWithValue("$date", dateStr);
             insSeg.Parameters.AddWithValue("$start", (long)Math.Floor(seg.StartOffset.TotalSeconds));
             insSeg.Parameters.AddWithValue("$end", (long)Math.Floor(seg.EndOffset.TotalSeconds));
+            insSeg.Parameters.AddWithValue("$kind", (int)seg.Kind);
             insSeg.Parameters.AddWithValue("$note", seg.Note ?? string.Empty);
             insSeg.ExecuteNonQuery();
         }

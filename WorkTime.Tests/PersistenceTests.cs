@@ -23,7 +23,16 @@ public class PersistenceTests
                 HireDate = new DateOnly(2026, 10, 15),
                 LeaveDate = new DateOnly(2027, 1, 15),
                 MonthlyAllowance = 9000m,
-                HousingSubsidy = 1200m
+                HousingSubsidy = 1200m,
+                RuleConfig = new AttendanceRuleConfig
+                {
+                    DayStartOffset = TimeSpan.FromHours(6),
+                    FlexibleStart = new TimeSpan(8, 30, 0),
+                    CoreStart = new TimeSpan(9, 30, 0),
+                    CoreEnd = new TimeSpan(18, 0, 0),
+                    LateGraceDuration = new TimeSpan(0, 5, 59),
+                    RestIntervals = [new TimeInterval(TimeSpan.FromHours(12), new TimeSpan(13, 30, 0))]
+                }
             });
 
             var record = new DailyAttendance
@@ -41,7 +50,16 @@ public class PersistenceTests
                         WorkDate = new DateOnly(2026, 10, 21),
                         StartOffset = TimeSpan.FromHours(10),
                         EndOffset = TimeSpan.FromHours(11),
+                        Kind = LeaveSegmentKind.Leave,
                         Note = "短假"
+                    },
+                    new LeaveSegment
+                    {
+                        WorkDate = new DateOnly(2026, 10, 21),
+                        StartOffset = TimeSpan.FromHours(14),
+                        EndOffset = TimeSpan.FromHours(16),
+                        Kind = LeaveSegmentKind.BusinessTrip,
+                        Note = "外出公干"
                     }
                 ]
             };
@@ -65,6 +83,12 @@ public class PersistenceTests
             Assert.Equal(new DateOnly(2027, 1, 15), loadedProfile.LeaveDate);
             Assert.Equal(9000m, loadedProfile.MonthlyAllowance);
             Assert.Equal(1200m, loadedProfile.HousingSubsidy);
+            Assert.Equal(TimeSpan.FromHours(6), loadedProfile.RuleConfig.DayStartOffset);
+            Assert.Equal(new TimeSpan(8, 30, 0), loadedProfile.RuleConfig.FlexibleStart);
+            Assert.Equal(new TimeSpan(9, 30, 0), loadedProfile.RuleConfig.CoreStart);
+            Assert.Equal(new TimeSpan(18, 0, 0), loadedProfile.RuleConfig.CoreEnd);
+            Assert.Equal(new TimeSpan(0, 5, 59), loadedProfile.RuleConfig.LateGraceDuration);
+            Assert.Single(loadedProfile.RuleConfig.RestIntervals);
 
             var loadedRecord = db2.GetAttendance(new DateOnly(2026, 10, 21));
             Assert.NotNull(loadedRecord);
@@ -72,9 +96,11 @@ public class PersistenceTests
             Assert.Equal(new TimeSpan(25, 5, 10), loadedRecord.LastPunch);
             Assert.True(loadedRecord.AnomalyResolved);
             Assert.Equal("发版加班", loadedRecord.Note);
-            Assert.Single(loadedRecord.LeaveSegments);
+            Assert.Equal(2, loadedRecord.LeaveSegments.Count);
             Assert.Equal(TimeSpan.FromHours(10), loadedRecord.LeaveSegments[0].StartOffset);
             Assert.Equal(TimeSpan.FromHours(11), loadedRecord.LeaveSegments[0].EndOffset);
+            Assert.Equal(LeaveSegmentKind.Leave, loadedRecord.LeaveSegments[0].Kind);
+            Assert.Equal(LeaveSegmentKind.BusinessTrip, loadedRecord.LeaveSegments[1].Kind);
 
             var holidays = db2.GetAllHolidayEntries();
             Assert.Single(holidays);

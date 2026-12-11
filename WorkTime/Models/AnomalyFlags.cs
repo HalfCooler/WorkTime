@@ -17,6 +17,6 @@ public enum AnomalyFlags
     /// <summary>工作日缺卡（未打卡或仅打单次卡）。</summary>
     MissingPunch = 1 << 2,
 
-    /// <summary>非全天请假（需处理考勤异常）。</summary>
+    /// <summary>非全天请假（需在公司系统处理流程，处理后按正常请假计）。</summary>
     PartialLeave = 1 << 3
 }

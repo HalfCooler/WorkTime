@@ -87,4 +87,21 @@ public class IntervalMathTests
 
         Assert.Equal(new TimeSpan(17, 30, 0), departure);
     }
+
+    [Fact]
+    public void CustomDayWindowStart_FromDateTimeAndTryParseOffset_WorkCorrectly()
+    {
+        var dayStart = TimeSpan.FromHours(6); // 有效打卡日窗口：06:00:00 ~ 次日 05:59:59
+
+        var (prevWorkDate, prevOffset) = TimeInterval.FromDateTime(new DateTime(2026, 10, 21, 5, 30, 0), dayStart);
+        Assert.Equal(new DateOnly(2026, 10, 20), prevWorkDate);
+        Assert.Equal(new TimeSpan(29, 30, 0), prevOffset);
+
+        var (currWorkDate, currOffset) = TimeInterval.FromDateTime(new DateTime(2026, 10, 21, 6, 0, 0), dayStart);
+        Assert.Equal(new DateOnly(2026, 10, 21), currWorkDate);
+        Assert.Equal(TimeSpan.FromHours(6), currOffset);
+
+        Assert.True(TimeInterval.TryParseOffset("05:30:00", out var parsed, dayStart));
+        Assert.Equal(new TimeSpan(29, 30, 0), parsed);
+    }
 }

@@ -19,6 +19,9 @@ public class InternProfile
     /// <summary>住房补贴（仅异地实习，单位：CNY）。</summary>
     public decimal HousingSubsidy { get; set; } = 0m;
 
+    /// <summary>可配置考勤规则（弹性工时、核心工时、休息时段、迟到宽限与有效打卡日窗口）。</summary>
+    public AttendanceRuleConfig RuleConfig { get; set; } = AttendanceRuleConfig.CreateDefault();
+
     /// <summary>月度总薪酬基数 = 实习津贴 + 住房补贴。</summary>
     public decimal TotalMonthlyBase => MonthlyAllowance + HousingSubsidy;
 

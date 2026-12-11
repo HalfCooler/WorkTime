@@ -1,7 +1,16 @@
 namespace WorkTime.Models;
 
 /// <summary>
-/// 单日内的请假时段（相对该考勤日 00:00:00 的起止偏移量）。
+/// 电子流时段类型：请假（扣薪、不计打卡工时）或外出公干（计入有效打卡时间、不扣薪）。
+/// </summary>
+public enum LeaveSegmentKind
+{
+    Leave = 0,
+    BusinessTrip = 1
+}
+
+/// <summary>
+/// 单日内的请假或外出公干时段（相对该考勤日 00:00:00 的起止偏移量）。
 /// </summary>
 public class LeaveSegment
 {
@@ -13,9 +22,13 @@ public class LeaveSegment
 
     public TimeSpan EndOffset { get; set; }
 
+    public LeaveSegmentKind Kind { get; set; } = LeaveSegmentKind.Leave;
+
     public string Note { get; set; } = string.Empty;
 
     public TimeInterval ToInterval() => new(StartOffset, EndOffset);
+
+    public string KindLabel => Kind == LeaveSegmentKind.BusinessTrip ? "外出公干" : "请假";
 
     public string DisplayRange =>
         $"{TimeInterval.FormatOffset(StartOffset, includeSeconds: false)} - {TimeInterval.FormatOffset(EndOffset, includeSeconds: false)}";

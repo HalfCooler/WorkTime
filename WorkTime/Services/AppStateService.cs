@@ -33,10 +33,10 @@ public sealed class AppStateService
     }
 
     public DateOnly GetCurrentWorkDate()
-        => TimeInterval.FromDateTime(DateTime.Now).WorkDate;
+        => TimeInterval.FromDateTime(DateTime.Now, Profile.RuleConfig?.DayStartOffset).WorkDate;
 
     public (DateOnly WorkDate, TimeSpan Offset) GetCurrentWorkTimestamp()
-        => TimeInterval.FromDateTime(DateTime.Now);
+        => TimeInterval.FromDateTime(DateTime.Now, Profile.RuleConfig?.DayStartOffset);
 
     public DailyAttendance? GetAttendance(DateOnly workDate)
         => Database.GetAttendance(workDate);

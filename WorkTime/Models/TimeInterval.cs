@@ -23,12 +23,13 @@ public readonly record struct TimeInterval(TimeSpan Start, TimeSpan End)
         => TimeSpan.FromSeconds((long)Math.Floor(value.TotalSeconds));
 
     /// <summary>
-    /// 将真实本地时间转换为所属考勤日与相对偏移量（05:00-次日04:59归属同一考勤日）。
+    /// 将真实本地时间转换为所属考勤日与相对偏移量（默认 05:00-次日04:59归属同一考勤日，可指定自定义起始偏移）。
     /// </summary>
-    public static (DateOnly WorkDate, TimeSpan Offset) FromDateTime(DateTime localTime)
+    public static (DateOnly WorkDate, TimeSpan Offset) FromDateTime(DateTime localTime, TimeSpan? dayStartOffset = null)
     {
+        var windowStart = dayStartOffset ?? DayStartOffset;
         var timeOfDay = new TimeSpan(localTime.Hour, localTime.Minute, localTime.Second);
-        if (timeOfDay < DayStartOffset)
+        if (timeOfDay < windowStart)
         {
             var prevDate = DateOnly.FromDateTime(localTime.Date.AddDays(-1));
             return (prevDate, timeOfDay + TimeSpan.FromHours(24));
@@ -59,8 +60,11 @@ public readonly record struct TimeInterval(TimeSpan Start, TimeSpan End)
     /// <summary>
     /// 解析用户输入的时间文本，支持 "08:30"、"08:30:15"、"25:10:00"、"次日 01:10:00"、"+01:10"。
     /// </summary>
-    public static bool TryParseOffset(string? input, out TimeSpan result)
+    public static bool TryParseOffset(string? input, out TimeSpan result, TimeSpan? dayStartOffset = null)
     {
+        var windowStart = dayStartOffset ?? DayStartOffset;
+        var windowMax = windowStart + TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1);
+
         result = default;
         if (string.IsNullOrWhiteSpace(input))
         {
@@ -111,13 +115,13 @@ public readonly record struct TimeInterval(TimeSpan Start, TimeSpan End)
 
         var parsed = new TimeSpan(hours, minutes, seconds);
 
-        // 若用户输入 00:00 ~ 04:59 且未写“次日”，自动视为次日凌晨（属于当前考勤日）
-        if (!nextDay && parsed < DayStartOffset)
+        // 若用户输入早于考勤日窗口起始且未写“次日”，自动视为次日凌晨（属于当前考勤日）
+        if (!nextDay && parsed < windowStart)
         {
             parsed += TimeSpan.FromHours(24);
         }
 
-        if (parsed < DayStartOffset || parsed > DayEndMaxOffset)
+        if (parsed < windowStart || parsed > windowMax)
         {
             return false;
         }

@@ -22,7 +22,7 @@ public sealed class DailyCalculationResult
     /// <summary>该日应出勤工时（在职应打卡工作日为 8h，入职首日与非工作日为 0）。</summary>
     public TimeSpan RequiredWorkTime { get; init; }
 
-    /// <summary>纯打卡有效工时（扣除午休/晚休，精确到秒）。</summary>
+    /// <summary>纯打卡有效工时（扣除午休/晚休及与请假重叠时段，精确到秒）。</summary>
     public TimeSpan PunchedWorkTime { get; init; }
 
     /// <summary>请假覆盖基准 8h 的有效时长（全天请假为 8h）。</summary>
@@ -31,15 +31,37 @@ public sealed class DailyCalculationResult
     /// <summary>该日计入工时（Duration(W ∪ L)；全天请假为 8h，入职首日为 0）。</summary>
     public TimeSpan CreditedWorkTime { get; init; }
 
-    /// <summary>当日工时盈亏（CreditedWorkTime - RequiredWorkTime；正为多出，负为欠工时）。</summary>
-    public TimeSpan NetDelta => CreditedWorkTime - RequiredWorkTime;
+    /// <summary>
+    /// 考勤异常时段时长（按 HR 规则不计入欠工时，也不能靠其他工作日加班冲抵）：
+    /// 全天无打卡且无请假为 8h（旷工/缺卡）；有打卡或部分请假时为未被覆盖的核心工时（迟到/早退/半天缺卡）。
+    /// </summary>
+    public TimeSpan AnomalyDuration { get; init; }
+
+    /// <summary>
+    /// 当日弹性工时盈亏（CreditedWorkTime + AnomalyDuration - RequiredWorkTime；正为余工时，负为欠工时）。
+    /// 按 HR 规则一，考勤异常时段不计入欠工时。
+    /// </summary>
+    public TimeSpan NetDelta => CreditedWorkTime + AnomalyDuration - RequiredWorkTime;
 
     public AnomalyFlags Anomalies { get; init; }
     public bool AnomalyResolved { get; init; }
+
+    /// <summary>是否包含核心考勤异常（迟到、早退、缺卡）。</summary>
+    public bool HasCoreAnomaly =>
+        (Anomalies & (AnomalyFlags.Late | AnomalyFlags.EarlyLeave | AnomalyFlags.MissingPunch)) != AnomalyFlags.None;
+
+    /// <summary>是否仅为非全天请假的弱化流程提醒（无迟到/早退/缺卡）。</summary>
+    public bool IsOnlyPartialLeaveReminder => Anomalies == AnomalyFlags.PartialLeave;
+
     public bool HasPendingAnomaly => Anomalies != AnomalyFlags.None && !AnomalyResolved;
+
+    public bool HasPendingCoreAnomaly => HasCoreAnomaly && !AnomalyResolved;
 
     /// <summary>请假折算的薪资扣减天数（请假有效时长 / 8h，全天请假为 1.0）。</summary>
     public decimal LeaveSalaryDeductionDays { get; init; }
+
+    /// <summary>考勤异常时段折算的薪资扣减天数（异常时长 / 8h；未通过请假或补卡消除前无法靠加班冲抵）。</summary>
+    public decimal AnomalySalaryDeductionDays { get; init; }
 
     /// <summary>扣除月末净欠工时前，该日对“实际出勤天数”的基础贡献。</summary>
     public decimal BaseSalaryAttendanceDays { get; init; }
@@ -50,7 +72,7 @@ public sealed class DailyCalculationResult
 /// </summary>
 public sealed class DepartureRecommendation
 {
-    /// <summary>今日刚好凑满 8h 有效工时的精确下班时间。</summary>
+    /// <summary>今日刚好凑满 8h 有效工时的精确下班时间（若今日已有迟到异常时段，则按剔除异常时段后的非异常工时推算）。</summary>
     public TimeSpan? ExactEightHourDeparture { get; init; }
 
     /// <summary>兼顾核心工时（17:30 下限，若未被请假覆盖）的满 8h 安全下班时间。</summary>
@@ -64,6 +86,9 @@ public sealed class DepartureRecommendation
 
     /// <summary>兼顾核心工时下限的补平/抵扣后安全下班时间。</summary>
     public TimeSpan? SafeCatchUpDeparture { get; init; }
+
+    /// <summary>今日已发生的迟到异常时段时长（不计入欠工时，不能靠加班抵消，需走请假/补卡处理）。</summary>
+    public TimeSpan TodayLateAnomalyDuration { get; init; }
 }
 
 /// <summary>
@@ -93,7 +118,10 @@ public sealed class PeriodSummary
     /// <summary>截至统计截止点已累计的计入工时。</summary>
     public TimeSpan CreditedWorkTimeSoFar { get; init; }
 
-    /// <summary>截至统计截止点的工时净盈亏（正=余工时，负=欠工时；默认不含今日）。</summary>
+    /// <summary>截至统计截止点的累计考勤异常时段总时长（按 HR 规则不计入欠工时）。</summary>
+    public TimeSpan AnomalyDurationSoFar { get; init; }
+
+    /// <summary>截至统计截止点的工时净盈亏（正=余工时，负=欠工时；默认不含今日，且不含考勤异常时段）。</summary>
     public TimeSpan NetBalanceSoFar { get; init; }
 
     /// <summary>截至统计截止点的欠工时（非负）。</summary>
@@ -105,7 +133,7 @@ public sealed class PeriodSummary
     /// <summary>距离满勤还差的总工时（非负）。</summary>
     public TimeSpan RemainingWorkTimeToFullAttendance { get; init; }
 
-    /// <summary>剩余还需打卡的工作日数（含未完结的今日；不含已请全天假或入职日）。</summary>
+    /// <summary>剩余还需打卡的工作日数（含未完结的今日；不含已请全天假、覆盖满 8h/全核心时段请假或入职日）。</summary>
     public int RemainingWorkdaysCount { get; init; }
 
     /// <summary>均摊到剩余每个工作日需要打满的时长（无剩余工作日时为 null）。</summary>
@@ -114,10 +142,13 @@ public sealed class PeriodSummary
     /// <summary>请假总扣减天数。</summary>
     public decimal LeaveDeductionDays { get; init; }
 
+    /// <summary>考勤异常时段折算扣减天数（无法靠加班冲抵）。</summary>
+    public decimal AnomalyDeductionDays { get; init; }
+
     /// <summary>因净欠工时折算的扣减天数（仅当净盈亏为负时扣减）。</summary>
     public decimal DeficitDeductionDays { get; init; }
 
-    /// <summary>预期实际出勤天数（未来工作日按满勤预估，扣除请假与当前净欠工时）。</summary>
+    /// <summary>预期实际出勤天数（未来工作日按满勤预估，扣除请假、异常时段与当前净欠工时）。</summary>
     public decimal ExpectedAttendanceDays { get; init; }
 
     /// <summary>月度薪酬基数（实习津贴 + 住房补贴）。</summary>
@@ -132,8 +163,17 @@ public sealed class PeriodSummary
     /// <summary>预期税后实际到手报酬（税前报酬 - 预扣个税）。</summary>
     public decimal EstimatedAfterTaxPay { get; init; }
 
-    /// <summary>尚未处理的考勤异常天数。</summary>
+    /// <summary>尚未处理的考勤异常及流程提醒总天数。</summary>
     public int PendingAnomalyCount { get; init; }
+
+    /// <summary>尚未处理的核心考勤异常（迟到/早退/缺卡）天数。</summary>
+    public int PendingCoreAnomalyCount { get; init; }
+
+    /// <summary>尚未确认的非全天请假流程提醒天数。</summary>
+    public int PendingPartialLeaveReminderCount { get; init; }
+
+    /// <summary>周度统计时是否因跨月进行了截断。</summary>
+    public bool IsCrossMonthTruncated { get; init; }
 
     /// <summary>工时完成百分比（0~100+）。</summary>
     public double WorkTimeCompletionPercent =>

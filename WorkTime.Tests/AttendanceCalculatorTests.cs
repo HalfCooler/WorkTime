@@ -186,11 +186,15 @@ public class AttendanceCalculatorTests
 
         var result = calc.CalculateDay(profile, date, record, referenceToday: new DateOnly(2026, 11, 11));
 
+        Assert.Equal(TimeSpan.FromHours(5), result.PunchedWorkTime); // 剔除与 10:00-12:00 请假重叠部分
         Assert.Equal(TimeSpan.FromHours(2), result.LeaveCreditedTime);
         Assert.Equal(TimeSpan.FromHours(7), result.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, result.AnomalyDuration);
         Assert.Equal(TimeSpan.FromHours(-1), result.NetDelta); // 8:00-9:00 计入 1h 欠工时
         Assert.Equal(0.25m, result.LeaveSalaryDeductionDays);
         Assert.Equal(AnomalyFlags.PartialLeave, result.Anomalies);
+        Assert.True(result.IsOnlyPartialLeaveReminder);
+        Assert.False(result.HasCoreAnomaly);
     }
 
     [Fact]
@@ -321,7 +325,7 @@ public class AttendanceCalculatorTests
     }
 
     [Fact]
-    public void LateAfter9AM_AndEarlyLeaveBefore1730_AreFlaggedAsAnomalies()
+    public void LateAfterGraceDeadline_AndEarlyLeaveBefore1730_AreFlaggedAsAnomalies()
     {
         var calc = CreateCalculator();
         var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
@@ -330,7 +334,7 @@ public class AttendanceCalculatorTests
         var record = new DailyAttendance
         {
             WorkDate = date,
-            FirstPunch = new TimeSpan(9, 0, 1),
+            FirstPunch = new TimeSpan(9, 6, 0),
             LastPunch = new TimeSpan(17, 29, 59)
         };
 
@@ -338,6 +342,7 @@ public class AttendanceCalculatorTests
 
         Assert.True(result.Anomalies.HasFlag(AnomalyFlags.Late));
         Assert.True(result.Anomalies.HasFlag(AnomalyFlags.EarlyLeave));
+        Assert.Equal(new TimeSpan(0, 6, 1), result.AnomalyDuration); // 09:00:00-09:06:00 (6m) + 17:29:59-17:30:00 (1s)
         Assert.True(result.HasPendingAnomaly);
     }
 
@@ -420,5 +425,548 @@ public class AttendanceCalculatorTests
     public void LaborRemunerationTax_AllBrackets_CalculateAccurately(decimal preTax, decimal expectedTax)
     {
         Assert.Equal(expectedTax, AttendanceCalculator.CalculateLaborRemunerationTax(preTax));
+    }
+
+    /// <summary>
+    /// HR 规则一例 1（FLXF 班次）：
+    /// 工作日打卡 13:00-18:00、无请假 => 09:00-12:00 为迟到异常时段（3h，不计欠工时），仅 08:00-09:00 欠工时 1h；
+    /// 且其他工作日加班只能冲抵 1h 弹性欠工时，不能冲抵 3h 迟到异常。
+    /// </summary>
+    [Fact]
+    public void HrRule1_Example1_Punch13To18_Has3hLateAnomalyAndOnly1hDeficit_OvertimeCannotOffsetAnomaly()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 2),
+            LeaveDate = new DateOnly(2026, 11, 4), // 11/2 入职，11/3 和 11/4 应打卡
+            MonthlyAllowance = 8400m
+        };
+
+        var lateDate = new DateOnly(2026, 11, 3);
+        var lateRecord = new DailyAttendance
+        {
+            WorkDate = lateDate,
+            FirstPunch = TimeSpan.FromHours(13),
+            LastPunch = TimeSpan.FromHours(18)
+        };
+
+        var dayResult = calc.CalculateDay(profile, lateDate, lateRecord, referenceToday: new DateOnly(2026, 11, 5));
+
+        Assert.Equal(TimeSpan.FromHours(4), dayResult.PunchedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(4), dayResult.CreditedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(3), dayResult.AnomalyDuration); // 09:00-12:00
+        Assert.Equal(TimeSpan.FromHours(-1), dayResult.NetDelta);       // 仅 08:00-09:00 欠 1h
+        Assert.Equal(AnomalyFlags.Late, dayResult.Anomalies);
+        Assert.True(dayResult.HasCoreAnomaly);
+        Assert.Equal(0.375m, dayResult.AnomalySalaryDeductionDays);
+        Assert.Equal(0.625m, dayResult.BaseSalaryAttendanceDays);
+
+        // 下班推算（当天 13:00 打卡、无请假）：补平非异常 08:00-09:00 只需到 19:00，而非 22:00
+        var rec = calc.RecommendDeparture(
+            new DailyAttendance { WorkDate = lateDate, FirstPunch = TimeSpan.FromHours(13) },
+            TimeSpan.Zero);
+        Assert.Equal(TimeSpan.FromHours(19), rec.ExactEightHourDeparture);
+        Assert.Equal(TimeSpan.FromHours(19), rec.SafeEightHourDeparture);
+        Assert.Equal(TimeSpan.FromHours(3), rec.TodayLateAnomalyDuration);
+
+        // 次日加班 4h（08:00-22:00 = 12h，盈余 +4h）：仅冲抵 1h 欠工时，3h 迟到异常仍独立扣减 0.375 天
+        var records = new Dictionary<DateOnly, DailyAttendance>
+        {
+            [lateDate] = lateRecord,
+            [new DateOnly(2026, 11, 4)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 4),
+                FirstPunch = TimeSpan.FromHours(8),
+                LastPunch = TimeSpan.FromHours(22)
+            }
+        };
+
+        var summary = calc.CalculateMonthSummary(profile, 2026, 11, records, referenceToday: new DateOnly(2026, 11, 30));
+        Assert.Equal(TimeSpan.FromHours(3), summary.AnomalyDurationSoFar);
+        Assert.Equal(TimeSpan.FromHours(3), summary.NetBalanceSoFar); // -1h + 4h = +3h
+        Assert.Equal(0m, summary.DeficitDeductionDays);
+        Assert.Equal(0.375m, summary.AnomalyDeductionDays);
+        Assert.Equal(1.625m, summary.ExpectedAttendanceDays); // 2 - 0.375
+    }
+
+    /// <summary>
+    /// HR 规则一例 2：
+    /// 工作日全天无打卡、无请假 => 当天考勤异常时段为 8h（旷工/缺卡），不统计欠工时（0h），且不摊派到后续工作日。
+    /// </summary>
+    [Fact]
+    public void HrRule1_Example2_AllDayNoPunchNoLeave_Has8hAnomalyAndZeroDeficit()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 2),
+            LeaveDate = new DateOnly(2026, 11, 5), // 11/2 入职；11/3 缺卡旷工，11/4、11/5 未来工作日
+            MonthlyAllowance = 8400m
+        };
+
+        var absentDate = new DateOnly(2026, 11, 3);
+        var dayResult = calc.CalculateDay(profile, absentDate, null, referenceToday: new DateOnly(2026, 11, 4));
+
+        Assert.Equal(TimeSpan.Zero, dayResult.CreditedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(8), dayResult.AnomalyDuration);
+        Assert.Equal(TimeSpan.Zero, dayResult.NetDelta); // 不欠工时
+        Assert.Equal(AnomalyFlags.MissingPunch, dayResult.Anomalies);
+        Assert.Equal(1.0m, dayResult.AnomalySalaryDeductionDays);
+        Assert.Equal(0m, dayResult.BaseSalaryAttendanceDays);
+
+        var summary = calc.CalculateMonthSummary(
+            profile,
+            2026,
+            11,
+            new Dictionary<DateOnly, DailyAttendance>(),
+            referenceToday: new DateOnly(2026, 11, 4),
+            includeTodayInStats: false);
+
+        Assert.Equal(TimeSpan.FromHours(8), summary.AnomalyDurationSoFar);
+        Assert.Equal(TimeSpan.Zero, summary.NetBalanceSoFar);
+        Assert.Equal(TimeSpan.Zero, summary.OwedWorkTimeSoFar);
+        Assert.Equal(2, summary.RemainingWorkdaysCount);
+        Assert.Equal(TimeSpan.FromHours(16), summary.RemainingWorkTimeToFullAttendance);
+        Assert.Equal(TimeSpan.FromHours(8), summary.AverageDailyWorkTimeNeeded);
+        Assert.Equal(1.0m, summary.AnomalyDeductionDays);
+        Assert.Equal(2.0m, summary.ExpectedAttendanceDays); // 3 应打卡日 - 1 旷工异常日
+    }
+
+    /// <summary>
+    /// HR 规则四：
+    /// 仅按核心时段请假 09:00-17:30（7h）且未打卡 => 不报缺卡异常，无异常时段，仅 08:00-09:00 计入 1h 欠工时；
+    /// 若手填 08:00-17:30（8h）覆盖满勤且未打卡 => 既不报缺卡也不标 PartialLeave。
+    /// </summary>
+    [Fact]
+    public void HrRule4_CoreOnlyLeave09To1730WithoutPunch_NoMissingPunchAnd1hDeficit()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
+        var date = new DateOnly(2026, 11, 10);
+
+        var coreOnlyRecord = new DailyAttendance
+        {
+            WorkDate = date,
+            LeaveSegments =
+            [
+                new LeaveSegment
+                {
+                    WorkDate = date,
+                    StartOffset = TimeSpan.FromHours(9),
+                    EndOffset = new TimeSpan(17, 30, 0)
+                }
+            ]
+        };
+
+        var coreOnlyResult = calc.CalculateDay(profile, date, coreOnlyRecord, referenceToday: new DateOnly(2026, 11, 11));
+        Assert.Equal(TimeSpan.FromHours(7), coreOnlyResult.LeaveCreditedTime);
+        Assert.Equal(TimeSpan.FromHours(7), coreOnlyResult.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, coreOnlyResult.AnomalyDuration);
+        Assert.Equal(TimeSpan.FromHours(-1), coreOnlyResult.NetDelta); // 08:00-09:00 欠 1h
+        Assert.Equal(AnomalyFlags.PartialLeave, coreOnlyResult.Anomalies); // 不报 MissingPunch
+        Assert.False(coreOnlyResult.HasCoreAnomaly);
+        Assert.True(coreOnlyResult.IsOnlyPartialLeaveReminder);
+
+        var fullManualRecord = new DailyAttendance
+        {
+            WorkDate = date,
+            LeaveSegments =
+            [
+                new LeaveSegment
+                {
+                    WorkDate = date,
+                    StartOffset = TimeSpan.FromHours(8),
+                    EndOffset = new TimeSpan(17, 30, 0)
+                }
+            ]
+        };
+
+        var fullManualResult = calc.CalculateDay(profile, date, fullManualRecord, referenceToday: new DateOnly(2026, 11, 11));
+        Assert.Equal(TimeSpan.FromHours(8), fullManualResult.LeaveCreditedTime);
+        Assert.Equal(TimeSpan.Zero, fullManualResult.NetDelta);
+        Assert.Equal(AnomalyFlags.None, fullManualResult.Anomalies);
+    }
+
+    /// <summary>
+    /// 未来预设全天请假与全核心请假：
+    /// 不提前计入“已累计工时”，且不计入“剩余待打卡工作日”，仅将未覆盖的 08:00-09:00 1h 均摊到其他工作日。
+    /// </summary>
+    [Fact]
+    public void FutureScheduledLeaves_DoNotInflateCreditedSoFarOrRemainingWorkdays()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 2),
+            LeaveDate = new DateOnly(2026, 11, 6) // 11/2 入职；应打卡：11/3, 11/4, 11/5, 11/6 (4 天 = 32h)
+        };
+
+        var records = new Dictionary<DateOnly, DailyAttendance>
+        {
+            // 11/5 预设全天请假（未来）
+            [new DateOnly(2026, 11, 5)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 5),
+                IsFullDayLeave = true
+            },
+            // 11/6 预设核心时段请假 09:00-17:30（7h，未来，留 1h 欠工时需由 11/3、11/4 均摊）
+            [new DateOnly(2026, 11, 6)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 6),
+                LeaveSegments =
+                [
+                    new LeaveSegment
+                    {
+                        WorkDate = new DateOnly(2026, 11, 6),
+                        StartOffset = TimeSpan.FromHours(9),
+                        EndOffset = new TimeSpan(17, 30, 0)
+                    }
+                ]
+            }
+        };
+
+        var summary = calc.CalculateMonthSummary(
+            profile,
+            2026,
+            11,
+            records,
+            referenceToday: new DateOnly(2026, 11, 3),
+            includeTodayInStats: false);
+
+        Assert.Equal(TimeSpan.Zero, summary.CreditedWorkTimeSoFar); // 未来请假不提前计入已累计工时
+        Assert.Equal(2, summary.RemainingWorkdaysCount);            // 仅 11/3、11/4 需打卡
+        Assert.Equal(TimeSpan.FromHours(17), summary.RemainingWorkTimeToFullAttendance); // 32h - 8h - 7h = 17h
+        Assert.Equal(new TimeSpan(8, 30, 0), summary.AverageDailyWorkTimeNeeded);        // 17h / 2 = 8.5h
+    }
+
+    /// <summary>
+    /// 跨月周（2026-11-30 周一 ～ 2026-12-06 周日）按自然月截断分别计算，不跨月合并盈亏。
+    /// </summary>
+    [Fact]
+    public void CrossMonthWeek_TruncatesAndCalculatesEachMonthIndependently()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile { HireDate = new DateOnly(2026, 10, 1) };
+
+        var records = new Dictionary<DateOnly, DailyAttendance>
+        {
+            // 11/30 (周一)：09:00-17:30 => 7h（11 月欠 1h）
+            [new DateOnly(2026, 11, 30)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 30),
+                FirstPunch = TimeSpan.FromHours(9),
+                LastPunch = new TimeSpan(17, 30, 0)
+            },
+            // 12/01 (周二)：08:00-19:00 => 9h（12 月余 1h，不能冲抵 11 月欠工时）
+            [new DateOnly(2026, 12, 1)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 12, 1),
+                FirstPunch = TimeSpan.FromHours(8),
+                LastPunch = TimeSpan.FromHours(19)
+            }
+        };
+
+        var referenceToday = new DateOnly(2026, 12, 2);
+        var segments = calc.CalculateWeekSummarySegments(profile, new DateOnly(2026, 11, 30), records, referenceToday);
+
+        Assert.Equal(2, segments.Count);
+
+        var novSeg = segments[0];
+        Assert.True(novSeg.IsCrossMonthTruncated);
+        Assert.Equal(new DateOnly(2026, 11, 30), novSeg.StartDate);
+        Assert.Equal(new DateOnly(2026, 11, 30), novSeg.EndDate);
+        Assert.Equal(TimeSpan.FromHours(-1), novSeg.NetBalanceSoFar);
+
+        var decSeg = segments[1];
+        Assert.True(decSeg.IsCrossMonthTruncated);
+        Assert.Equal(new DateOnly(2026, 12, 1), decSeg.StartDate);
+        Assert.Equal(new DateOnly(2026, 12, 6), decSeg.EndDate);
+        Assert.Equal(TimeSpan.FromHours(1), decSeg.NetBalanceSoFar);
+
+        // CalculateWeekSummary 按 anchorDate 所在月份返回截断后的对应分段
+        var novOnly = calc.CalculateWeekSummary(profile, new DateOnly(2026, 11, 30), records, referenceToday);
+        var decOnly = calc.CalculateWeekSummary(profile, new DateOnly(2026, 12, 2), records, referenceToday);
+        Assert.Equal(TimeSpan.FromHours(-1), novOnly.NetBalanceSoFar);
+        Assert.Equal(TimeSpan.FromHours(1), decOnly.NetBalanceSoFar);
+    }
+
+    /// <summary>
+    /// v2 迟到宽限期：09:05:59 及之前打卡不计迟到异常，且延迟的 5 分 59 秒不计入欠工时（仅欠 08:00-09:00 弹性 1h）。
+    /// </summary>
+    [Fact]
+    public void LateGracePeriod_UpTo090559_IsNotLateAndWaivesGraceMinutes()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
+        var date = new DateOnly(2026, 11, 5);
+
+        var record = new DailyAttendance
+        {
+            WorkDate = date,
+            FirstPunch = new TimeSpan(9, 5, 59),
+            LastPunch = new TimeSpan(17, 30, 0)
+        };
+
+        var result = calc.CalculateDay(profile, date, record, referenceToday: new DateOnly(2026, 11, 6));
+
+        Assert.Equal(AnomalyFlags.None, result.Anomalies);
+        Assert.Equal(TimeSpan.Zero, result.AnomalyDuration);
+        Assert.Equal(TimeSpan.FromHours(7), result.CreditedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(-1), result.NetDelta); // 仅欠 08:00-09:00 的 1h
+        Assert.Equal(0m, result.AnomalySalaryDeductionDays);
+        Assert.Equal(1.0m, result.BaseSalaryAttendanceDays);
+
+        // 下班推算：09:05:59 打卡免扣宽限 5m59s，补齐 1h 欠工时只需到 19:00:00
+        var rec = calc.RecommendDeparture(
+            new DailyAttendance { WorkDate = date, FirstPunch = new TimeSpan(9, 5, 59) },
+            TimeSpan.Zero,
+            profile.RuleConfig);
+        Assert.Equal(TimeSpan.Zero, rec.TodayLateAnomalyDuration);
+        Assert.Equal(TimeSpan.FromHours(19), rec.ExactEightHourDeparture);
+        Assert.Equal(TimeSpan.FromHours(19), rec.SafeEightHourDeparture);
+    }
+
+    /// <summary>
+    /// v2 迟到宽限失效：09:06:00 及之后打卡，宽限失效，从 09:00:00 开始计考勤异常。
+    /// </summary>
+    [Fact]
+    public void LateGracePeriod_At090600_ExpiresAndCountsAnomalyFrom0900()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
+        var date = new DateOnly(2026, 11, 5);
+
+        var record = new DailyAttendance
+        {
+            WorkDate = date,
+            FirstPunch = new TimeSpan(9, 6, 0),
+            LastPunch = new TimeSpan(17, 30, 0)
+        };
+
+        var result = calc.CalculateDay(profile, date, record, referenceToday: new DateOnly(2026, 11, 6));
+
+        Assert.Equal(AnomalyFlags.Late, result.Anomalies);
+        Assert.Equal(TimeSpan.FromMinutes(6), result.AnomalyDuration); // 从 09:00:00 起算 6 分钟
+        Assert.Equal(TimeSpan.FromHours(-1), result.NetDelta);         // 仅 08:00-09:00 欠 1h
+        Assert.Equal(360m / 28800m, result.AnomalySalaryDeductionDays);
+        Assert.Equal(1.0m - 360m / 28800m, result.BaseSalaryAttendanceDays);
+    }
+
+    /// <summary>
+    /// v2 外出公干电子流：计入有效打卡时间，覆盖核心时段、不欠工时、不扣薪、不报请假提醒。
+    /// </summary>
+    [Fact]
+    public void BusinessTripSegment_CountsAsWorkedTime_CoversCoreAndNoDeduction()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
+        var date = new DateOnly(2026, 11, 10);
+
+        // 场景 1：上午 08:00-12:00 外出公干 + 下午 13:30-17:30 打卡 => 满勤 8h，无扣薪无异常
+        var halfDayTrip = new DailyAttendance
+        {
+            WorkDate = date,
+            FirstPunch = new TimeSpan(13, 30, 0),
+            LastPunch = new TimeSpan(17, 30, 0),
+            LeaveSegments =
+            [
+                new LeaveSegment
+                {
+                    WorkDate = date,
+                    StartOffset = TimeSpan.FromHours(8),
+                    EndOffset = TimeSpan.FromHours(12),
+                    Kind = LeaveSegmentKind.BusinessTrip,
+                    Note = "客户现场支持"
+                }
+            ]
+        };
+
+        var res1 = calc.CalculateDay(profile, date, halfDayTrip, referenceToday: new DateOnly(2026, 11, 11));
+        Assert.Equal(TimeSpan.FromHours(8), res1.PunchedWorkTime);
+        Assert.Equal(TimeSpan.Zero, res1.LeaveCreditedTime);
+        Assert.Equal(TimeSpan.FromHours(8), res1.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, res1.NetDelta);
+        Assert.Equal(AnomalyFlags.None, res1.Anomalies);
+        Assert.Equal(0m, res1.LeaveSalaryDeductionDays);
+        Assert.Equal(0m, res1.AnomalySalaryDeductionDays);
+        Assert.Equal(1.0m, res1.BaseSalaryAttendanceDays);
+
+        // 场景 2：全天 08:00-17:30 外出公干（无实际打卡）=> 扣除午休计 8h 有效打卡，不报缺卡、不扣薪
+        var fullDayTrip = new DailyAttendance
+        {
+            WorkDate = date,
+            LeaveSegments =
+            [
+                new LeaveSegment
+                {
+                    WorkDate = date,
+                    StartOffset = TimeSpan.FromHours(8),
+                    EndOffset = new TimeSpan(17, 30, 0),
+                    Kind = LeaveSegmentKind.BusinessTrip,
+                    Note = "全天出差"
+                }
+            ]
+        };
+
+        var res2 = calc.CalculateDay(profile, date, fullDayTrip, referenceToday: new DateOnly(2026, 11, 11));
+        Assert.Equal(TimeSpan.FromHours(8), res2.PunchedWorkTime);
+        Assert.Equal(TimeSpan.Zero, res2.LeaveCreditedTime);
+        Assert.Equal(TimeSpan.FromHours(8), res2.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, res2.NetDelta);
+        Assert.Equal(AnomalyFlags.None, res2.Anomalies);
+        Assert.Equal(1.0m, res2.BaseSalaryAttendanceDays);
+    }
+
+    /// <summary>
+    /// v2 当日结算时机：当日若无末次打卡时间先不计算当日；一旦有末次打卡即视为今日结束并立即结算。
+    /// </summary>
+    [Fact]
+    public void TodayWithoutLastPunch_IsNotCalculatedYet_AndSettledOnceLastPunchRecorded()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 2),
+            LeaveDate = new DateOnly(2026, 11, 4), // 11/2 入职；11/3、11/4 应打卡
+            MonthlyAllowance = 8400m
+        };
+        var today = new DateOnly(2026, 11, 3);
+
+        // 仅打上班卡 09:30（超过宽限期），无末次打卡 => 今日暂不结算，不提前扣薪、不计异常
+        var inProgressRecord = new DailyAttendance
+        {
+            WorkDate = today,
+            FirstPunch = new TimeSpan(9, 30, 0),
+            LastPunch = null
+        };
+
+        var pendingDay = calc.CalculateDay(profile, today, inProgressRecord, referenceToday: today);
+        Assert.Equal(TimeSpan.Zero, pendingDay.PunchedWorkTime);
+        Assert.Equal(TimeSpan.Zero, pendingDay.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, pendingDay.AnomalyDuration);
+        Assert.Equal(AnomalyFlags.None, pendingDay.Anomalies);
+        Assert.Equal(0m, pendingDay.AnomalySalaryDeductionDays);
+        Assert.Equal(1.0m, pendingDay.BaseSalaryAttendanceDays);
+
+        var pendingSummary = calc.CalculateMonthSummary(
+            profile,
+            2026,
+            11,
+            new Dictionary<DateOnly, DailyAttendance> { [today] = inProgressRecord },
+            referenceToday: today,
+            includeTodayInStats: false);
+        Assert.Equal(TimeSpan.Zero, pendingSummary.CreditedWorkTimeSoFar);
+        Assert.Equal(TimeSpan.Zero, pendingSummary.AnomalyDurationSoFar);
+        Assert.Equal(0m, pendingSummary.AnomalyDeductionDays);
+        Assert.Equal(2, pendingSummary.RemainingWorkdaysCount);
+
+        // 补录末次打卡 17:30 => 今日立即结算（即使 includeTodayInStats 为 false）
+        var finishedRecord = new DailyAttendance
+        {
+            WorkDate = today,
+            FirstPunch = new TimeSpan(9, 30, 0),
+            LastPunch = new TimeSpan(17, 30, 0)
+        };
+
+        var finishedSummary = calc.CalculateMonthSummary(
+            profile,
+            2026,
+            11,
+            new Dictionary<DateOnly, DailyAttendance> { [today] = finishedRecord },
+            referenceToday: today,
+            includeTodayInStats: false);
+        Assert.Equal(new TimeSpan(6, 30, 0), finishedSummary.CreditedWorkTimeSoFar);
+        Assert.Equal(TimeSpan.FromMinutes(30), finishedSummary.AnomalyDurationSoFar);
+        Assert.Equal(TimeSpan.FromHours(-1), finishedSummary.NetBalanceSoFar);
+        Assert.Equal(1, finishedSummary.RemainingWorkdaysCount); // 仅剩 11/4
+    }
+
+    /// <summary>
+    /// v2 可配置考勤规则：自定义弹性时段、核心时段、休息时段、迟到宽限与日窗口。
+    /// </summary>
+    [Fact]
+    public void CustomRuleConfig_AppliesCustomFlexibleCoreRestAndGrace()
+    {
+        var calc = CreateCalculator();
+        var customRules = new AttendanceRuleConfig
+        {
+            DayStartOffset = TimeSpan.FromHours(6),
+            FlexibleStart = new TimeSpan(8, 30, 0),
+            CoreStart = new TimeSpan(9, 30, 0),
+            CoreEnd = new TimeSpan(18, 0, 0),
+            LateGraceDuration = new TimeSpan(0, 10, 0), // 09:40:00 及以前免迟到
+            RestIntervals =
+            [
+                new TimeInterval(TimeSpan.FromHours(12), new TimeSpan(13, 30, 0))
+            ]
+        };
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 1),
+            RuleConfig = customRules
+        };
+        var date = new DateOnly(2026, 11, 5);
+
+        Assert.Equal(TimeSpan.FromHours(8), customRules.StandardDailyHours);
+
+        // 09:40:00 打卡在宽限内，18:00:00 下班 => 不迟到，仅欠 08:30-09:30 的 1h
+        var withinGrace = new DailyAttendance
+        {
+            WorkDate = date,
+            FirstPunch = new TimeSpan(9, 40, 0),
+            LastPunch = new TimeSpan(18, 0, 0)
+        };
+        var res1 = calc.CalculateDay(profile, date, withinGrace, referenceToday: new DateOnly(2026, 11, 6));
+        Assert.Equal(AnomalyFlags.None, res1.Anomalies);
+        Assert.Equal(TimeSpan.Zero, res1.AnomalyDuration);
+        Assert.Equal(TimeSpan.FromHours(-1), res1.NetDelta);
+
+        // 09:40:01 超过宽限 => 从 09:30:00 起算迟到 10m01s
+        var pastGrace = new DailyAttendance
+        {
+            WorkDate = date,
+            FirstPunch = new TimeSpan(9, 40, 1),
+            LastPunch = new TimeSpan(18, 0, 0)
+        };
+        var res2 = calc.CalculateDay(profile, date, pastGrace, referenceToday: new DateOnly(2026, 11, 6));
+        Assert.Equal(AnomalyFlags.Late, res2.Anomalies);
+        Assert.Equal(new TimeSpan(0, 10, 1), res2.AnomalyDuration);
+    }
+
+    /// <summary>
+    /// v2 薪酬上限封顶：当月净余工时（加班）不发加班费，预期薪资上限封顶 100%。
+    /// </summary>
+    [Fact]
+    public void OvertimeMonthlySurplus_CapsSalaryAt100Percent()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 10, 1),
+            MonthlyAllowance = 9000m,
+            HousingSubsidy = 1000m
+        };
+
+        var records = new Dictionary<DateOnly, DailyAttendance>();
+        var calendar = new HolidayCalendarService();
+        for (var day = 1; day <= 30; day++)
+        {
+            var d = new DateOnly(2026, 11, day);
+            if (calendar.GetDayKind(d) == DayKind.Workday)
+            {
+                records[d] = new DailyAttendance
+                {
+                    WorkDate = d,
+                    FirstPunch = TimeSpan.FromHours(8),
+                    LastPunch = TimeSpan.FromHours(20) // 每天 10h，整月多 42h
+                };
+            }
+        }
+
+        var summary = calc.CalculateMonthSummary(profile, 2026, 11, records, referenceToday: new DateOnly(2026, 12, 1));
+        Assert.True(summary.NetBalanceSoFar > TimeSpan.Zero);
+        Assert.Equal(summary.PayDays, summary.ExpectedAttendanceDays);
+        Assert.Equal(10000.00m, summary.ExpectedPreTaxPay);
     }
 }

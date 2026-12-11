@@ -67,17 +67,23 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
             HoursText = string.Empty;
             StatusColor = "#64748B";
         }
-        else if (calc.IsFullDayLeave)
+        else if (calc.IsFullDayLeave || calc.LeaveCreditedTime >= calc.RequiredWorkTime && calc.RequiredWorkTime > TimeSpan.Zero)
         {
             ShortTag = "请假";
             HoursText = "满勤";
             StatusColor = "#3B82F6";
         }
-        else if (calc.HasPendingAnomaly)
+        else if (calc.HasPendingCoreAnomaly)
         {
             ShortTag = "异常";
             HoursText = calc.CreditedWorkTime > TimeSpan.Zero ? $"{calc.CreditedWorkTime.TotalHours:0.0}h" : "缺";
             StatusColor = "#EF4444";
+        }
+        else if (calc.HasPendingAnomaly)
+        {
+            ShortTag = "待办";
+            HoursText = calc.CreditedWorkTime > TimeSpan.Zero ? $"{calc.CreditedWorkTime.TotalHours:0.0}h" : "假";
+            StatusColor = "#F59E0B";
         }
         else if (calc.CreditedWorkTime > TimeSpan.Zero)
         {
@@ -117,6 +123,12 @@ public partial class CalendarViewModel : ViewModelBase
     [ObservableProperty] private string _feedbackMessage = string.Empty;
     [ObservableProperty] private bool _selectedDayHasAnomalies;
     [ObservableProperty] private string _selectedDayAnomalyText = string.Empty;
+    [ObservableProperty] private string _selectedDayAnomalyBackground = "#FEF2F2";
+    [ObservableProperty] private string _selectedDayAnomalyForeground = "#DC2626";
+    [ObservableProperty] private string _selectedDayAnomalyCheckboxForeground = "#991B1B";
+    [ObservableProperty] private string _selectedDayAnomalyCheckboxText = "已处理此日考勤异常";
+    [ObservableProperty] private bool _isCrossMonthWeekView;
+    [ObservableProperty] private string _crossMonthWeekHint = string.Empty;
 
     public ObservableCollection<CalendarDayCellViewModel> DayCells { get; } = [];
     public ObservableCollection<LeaveSegmentItemViewModel> SelectedDayLeaves { get; } = [];
@@ -143,6 +155,8 @@ public partial class CalendarViewModel : ViewModelBase
             var firstOfMonth = new DateOnly(AnchorDate.Year, AnchorDate.Month, 1);
             var lastOfMonth = new DateOnly(AnchorDate.Year, AnchorDate.Month, DateTime.DaysInMonth(AnchorDate.Year, AnchorDate.Month));
             PeriodHeaderText = $"{AnchorDate:yyyy年MM月}";
+            IsCrossMonthWeekView = false;
+            CrossMonthWeekHint = string.Empty;
 
             var startOffset = ((int)firstOfMonth.DayOfWeek + 6) % 7; // 周一=0
             gridStart = firstOfMonth.AddDays(-startOffset);
@@ -154,7 +168,14 @@ public partial class CalendarViewModel : ViewModelBase
             var daysSinceMonday = ((int)AnchorDate.DayOfWeek + 6) % 7;
             gridStart = AnchorDate.AddDays(-daysSinceMonday);
             gridEnd = gridStart.AddDays(6);
-            PeriodHeaderText = $"{gridStart:MM月dd日} - {gridEnd:MM月dd日}";
+            var crossesMonth = gridStart.Year != gridEnd.Year || gridStart.Month != gridEnd.Month;
+            IsCrossMonthWeekView = crossesMonth;
+            PeriodHeaderText = crossesMonth
+                ? $"{gridStart:MM月dd日} - {gridEnd:MM月dd日}（跨月）"
+                : $"{gridStart:MM月dd日} - {gridEnd:MM月dd日}";
+            CrossMonthWeekHint = crossesMonth
+                ? $"本周跨 {gridStart.Month} 月与 {gridEnd.Month} 月：HR 工时按自然月独立结算，不可跨月补工时。"
+                : string.Empty;
         }
 
         var records = _state.GetRangeRecords(gridStart, gridEnd);
@@ -182,11 +203,24 @@ public partial class CalendarViewModel : ViewModelBase
         var calc = _state.Calculator.CalculateDay(_state.Profile, SelectedDate, record, today);
 
         SelectedDateHeader = $"{SelectedDate:yyyy年MM月dd日} {TodayViewModel.FormatChineseWeekDay(SelectedDate.DayOfWeek)} · {calc.HolidayName}";
-        SelectedDaySummaryText = calc.IsOnboardingDay
-            ? "入职首日：免打卡，不计工时且不计实习津贴。"
-            : calc.IsActive
-                ? $"打卡：{TimeInterval.FormatDuration(calc.PunchedWorkTime)} | 请假：{TimeInterval.FormatDuration(calc.LeaveCreditedTime)} | 计入：{TimeInterval.FormatDuration(calc.CreditedWorkTime)} | 盈亏：{TimeInterval.FormatDuration(calc.NetDelta, showSign: true)}"
-                : (calc.IsBeforeHire ? "入职前日期，不计个人出勤（若为工作日或法定节假日，仍计入当月计薪日）。" : "离职后日期，不计工时与薪资。");
+        if (calc.IsOnboardingDay)
+        {
+            SelectedDaySummaryText = "入职首日：免打卡，不计工时且不计实习津贴。";
+        }
+        else if (calc.IsActive)
+        {
+            var anomalyPart = calc.AnomalyDuration > TimeSpan.Zero
+                ? $" | 异常时段：{TimeInterval.FormatDuration(calc.AnomalyDuration)}"
+                : string.Empty;
+            SelectedDaySummaryText =
+                $"打卡：{TimeInterval.FormatDuration(calc.PunchedWorkTime)} | 请假：{TimeInterval.FormatDuration(calc.LeaveCreditedTime)}{anomalyPart} | 计入：{TimeInterval.FormatDuration(calc.CreditedWorkTime)} | 盈亏：{TimeInterval.FormatDuration(calc.NetDelta, showSign: true)}";
+        }
+        else
+        {
+            SelectedDaySummaryText = calc.IsBeforeHire
+                ? "入职前日期，不计个人出勤（若为工作日或法定节假日，仍计入当月计薪日）。"
+                : "离职后日期，不计工时与薪资。";
+        }
 
         EditFirstPunch = record.FirstPunch.HasValue ? TimeInterval.FormatOffset(record.FirstPunch) : string.Empty;
         EditLastPunch = record.LastPunch.HasValue ? TimeInterval.FormatOffset(record.LastPunch) : string.Empty;
@@ -195,7 +229,21 @@ public partial class CalendarViewModel : ViewModelBase
         EditNote = record.Note;
 
         SelectedDayHasAnomalies = calc.Anomalies != AnomalyFlags.None;
-        SelectedDayAnomalyText = TodayViewModel.FormatAnomalies(calc.Anomalies);
+        SelectedDayAnomalyText = TodayViewModel.FormatAnomalies(calc.Anomalies, calc.AnomalyDuration);
+        if (calc.IsOnlyPartialLeaveReminder)
+        {
+            SelectedDayAnomalyBackground = "#FFFBEB";
+            SelectedDayAnomalyForeground = "#B45309";
+            SelectedDayAnomalyCheckboxForeground = "#92400E";
+            SelectedDayAnomalyCheckboxText = "已处理此日请假流程";
+        }
+        else
+        {
+            SelectedDayAnomalyBackground = "#FEF2F2";
+            SelectedDayAnomalyForeground = "#DC2626";
+            SelectedDayAnomalyCheckboxForeground = "#991B1B";
+            SelectedDayAnomalyCheckboxText = "已处理此日考勤异常";
+        }
 
         SelectedDayOverrideText = _state.Calendar.HasUserOverride(SelectedDate)
             ? $"已手动覆盖为：{HolidayCalendarService.GetKindPayrollDescription(calc.DayKind)}"

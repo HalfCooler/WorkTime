@@ -24,6 +24,12 @@ public sealed class AttendanceCalculator
         DateOnly referenceToday,
         bool treatTodayAsFinalized = false)
     {
+        var rules = profile.RuleConfig ?? AttendanceRuleConfig.CreateDefault();
+        var standardDailyHours = rules.StandardDailyHours;
+        var standardWorkIntervals = rules.StandardWorkIntervals;
+        var coreWorkIntervals = rules.CoreWorkIntervals;
+        var restIntervals = rules.RestIntervals;
+
         var (dayKind, holidayName) = _calendar.ResolveDay(date);
         var isBeforeHire = date < profile.HireDate;
         var isAfterLeave = profile.LeaveDate.HasValue && date > profile.LeaveDate.Value;
@@ -128,7 +134,7 @@ public sealed class AttendanceCalculator
 
         if (isFullDayLeave)
         {
-            // 全天请假：考勤工时计满勤 8h（不欠工时），薪资不计出勤天数（扣 1.0 天）
+            // 全天请假：考勤工时计满勤（不欠工时），薪资不计出勤天数（扣 1.0 天）
             return new DailyCalculationResult
             {
                 Date = date,
@@ -138,10 +144,10 @@ public sealed class AttendanceCalculator
                 FirstPunch = firstPunch,
                 LastPunch = lastPunch,
                 LeaveSegments = leaveSegments,
-                RequiredWorkTime = IntervalMath.StandardDailyHours,
+                RequiredWorkTime = standardDailyHours,
                 PunchedWorkTime = TimeSpan.Zero,
-                LeaveCreditedTime = IntervalMath.StandardDailyHours,
-                CreditedWorkTime = IntervalMath.StandardDailyHours,
+                LeaveCreditedTime = standardDailyHours,
+                CreditedWorkTime = standardDailyHours,
                 Anomalies = AnomalyFlags.None,
                 AnomalyResolved = record?.AnomalyResolved ?? false,
                 LeaveSalaryDeductionDays = 1.0m,
@@ -149,35 +155,93 @@ public sealed class AttendanceCalculator
             };
         }
 
-        // 计算有效打卡区间 W = [FirstPunch, LastPunch) \ Rest
-        var workedIntervals = new List<TimeInterval>();
-        if (firstPunch.HasValue && lastPunch.HasValue && lastPunch.Value > firstPunch.Value)
+        var isFinalized = date < referenceToday || (date == referenceToday && (treatTodayAsFinalized || lastPunch.HasValue));
+        var isTodayPendingLastPunch = date == referenceToday && !isFinalized;
+
+        // v2 规则：当日如果没有末次打卡时间，先不计算当日工时、异常与扣薪（有末次打卡才结算）
+        if (isTodayPendingLastPunch)
         {
-            var rawPunch = new TimeInterval(firstPunch.Value, lastPunch.Value);
-            workedIntervals = IntervalMath.Subtract([rawPunch], IntervalMath.RestIntervals);
+            return new DailyCalculationResult
+            {
+                Date = date,
+                DayKind = dayKind,
+                HolidayName = holidayName,
+                FirstPunch = firstPunch,
+                LastPunch = lastPunch,
+                LeaveSegments = leaveSegments,
+                RequiredWorkTime = standardDailyHours,
+                PunchedWorkTime = TimeSpan.Zero,
+                LeaveCreditedTime = TimeSpan.Zero,
+                CreditedWorkTime = TimeSpan.Zero,
+                AnomalyDuration = TimeSpan.Zero,
+                Anomalies = AnomalyFlags.None,
+                AnomalyResolved = record?.AnomalyResolved ?? false,
+                LeaveSalaryDeductionDays = 0m,
+                AnomalySalaryDeductionDays = 0m,
+                BaseSalaryAttendanceDays = 1.0m
+            };
         }
 
-        // 计算有效请假区间 L = Leave ∩ Standard8h
-        var rawLeaveIntervals = leaveSegments.Select(s => s.ToInterval());
-        var creditedLeaveIntervals = IntervalMath.Intersect(rawLeaveIntervals, IntervalMath.StandardWorkIntervals);
+        // 计算有效打卡区间、外出公干区间（计入打卡时间）与有效请假区间
+        var hasValidPunchPair = firstPunch.HasValue && lastPunch.HasValue && lastPunch.Value > firstPunch.Value;
+        var rawPunchIntervals = new List<TimeInterval>();
+        if (hasValidPunchPair)
+        {
+            var rawPunch = new TimeInterval(firstPunch!.Value, lastPunch!.Value);
+            rawPunchIntervals = IntervalMath.Subtract([rawPunch], restIntervals);
+        }
+
+        var businessTripIntervals = IntervalMath.Subtract(
+            leaveSegments.Where(s => s.Kind == LeaveSegmentKind.BusinessTrip).Select(s => s.ToInterval()),
+            restIntervals);
+        var rawWorkedIntervals = IntervalMath.Union(rawPunchIntervals, businessTripIntervals);
+
+        // 计算有效请假区间 L = Leave ∩ StandardWorkIntervals（不含外出公干）
+        var rawLeaveIntervals = leaveSegments
+            .Where(s => s.Kind == LeaveSegmentKind.Leave)
+            .Select(s => s.ToInterval());
+        var creditedLeaveIntervals = IntervalMath.Intersect(rawLeaveIntervals, standardWorkIntervals);
+
+        // 剔除与有效请假重叠的打卡时段，避免盘中请假重复计入纯打卡时长
+        var workedIntervals = IntervalMath.Subtract(rawWorkedIntervals, creditedLeaveIntervals);
+
+        // v2 规则：早上迟到宽限期（默认 09:05:59 及之前打卡不计迟到，且延迟部分免计欠工时）
+        var graceIntervals = new List<TimeInterval>();
+        if (hasValidPunchPair &&
+            firstPunch!.Value > rules.CoreStart &&
+            firstPunch.Value <= rules.LateGraceDeadline)
+        {
+            var rawGrace = IntervalMath.Intersect(
+                coreWorkIntervals,
+                [new TimeInterval(rules.CoreStart, firstPunch.Value)]);
+            graceIntervals = IntervalMath.Subtract(rawGrace, IntervalMath.Union(workedIntervals, creditedLeaveIntervals));
+        }
+
+        var coveredIntervals = IntervalMath.Union(
+            IntervalMath.Union(workedIntervals, creditedLeaveIntervals),
+            graceIntervals);
 
         var punchedWorkTime = IntervalMath.TotalDuration(workedIntervals);
         var leaveCreditedTime = IntervalMath.TotalDuration(creditedLeaveIntervals);
-        var creditedWorkTime = IntervalMath.TotalDuration(IntervalMath.Union(workedIntervals, creditedLeaveIntervals));
+        var creditedWorkTime = IntervalMath.TotalDuration(coveredIntervals);
 
-        var leaveDeductionDays = (decimal)leaveCreditedTime.TotalSeconds / (decimal)IntervalMath.StandardDailyHours.TotalSeconds;
-        var baseSalaryDays = Math.Max(0m, 1.0m - leaveDeductionDays);
-
-        // 考勤异常检测
-        var isFinalized = date < referenceToday || (date == referenceToday && (treatTodayAsFinalized || lastPunch.HasValue));
-        var isTodayInProgress = date == referenceToday && !isFinalized;
-        var anomalies = DetectAnomalies(
+        // 考勤异常检测与异常时段时长计算（按 HR 规则一：异常时段不计入欠工时）
+        var hasEffectiveWork = hasValidPunchPair || businessTripIntervals.Count > 0;
+        var (anomalies, anomalyDuration) = DetectAnomaliesAndDuration(
+            rules,
             firstPunch,
             lastPunch,
+            hasValidPunchPair,
+            hasEffectiveWork,
+            coveredIntervals,
             creditedLeaveIntervals,
             leaveCreditedTime,
-            isFinalized,
-            isTodayInProgress);
+            isFinalized);
+
+        var dailySeconds = standardDailyHours > TimeSpan.Zero ? (decimal)standardDailyHours.TotalSeconds : 28800m;
+        var leaveDeductionDays = (decimal)leaveCreditedTime.TotalSeconds / dailySeconds;
+        var anomalyDeductionDays = (decimal)anomalyDuration.TotalSeconds / dailySeconds;
+        var baseSalaryDays = Math.Max(0m, 1.0m - leaveDeductionDays - anomalyDeductionDays);
 
         return new DailyCalculationResult
         {
@@ -187,41 +251,82 @@ public sealed class AttendanceCalculator
             FirstPunch = firstPunch,
             LastPunch = lastPunch,
             LeaveSegments = leaveSegments,
-            RequiredWorkTime = IntervalMath.StandardDailyHours,
+            RequiredWorkTime = standardDailyHours,
             PunchedWorkTime = punchedWorkTime,
             LeaveCreditedTime = leaveCreditedTime,
             CreditedWorkTime = creditedWorkTime,
+            AnomalyDuration = anomalyDuration,
             Anomalies = anomalies,
             AnomalyResolved = record?.AnomalyResolved ?? false,
             LeaveSalaryDeductionDays = leaveDeductionDays,
+            AnomalySalaryDeductionDays = anomalyDeductionDays,
             BaseSalaryAttendanceDays = baseSalaryDays
         };
     }
 
     /// <summary>
-    /// 根据今日上班打卡时间、请假时段和截至昨日净盈亏，推算今日建议下班时间。
+    /// 根据今日上班打卡时间、请假/公干时段和截至昨日净盈亏，推算今日建议下班时间。
+    /// 若今日在迟到宽限期内，宽限分钟数免扣；超过宽限则按 HR 规则从 CoreStart 起算迟到异常时段。
     /// </summary>
     public DepartureRecommendation RecommendDeparture(
         DailyAttendance? todayRecord,
-        TimeSpan netBalanceBeforeToday)
+        TimeSpan netBalanceBeforeToday,
+        AttendanceRuleConfig? ruleConfig = null)
     {
         if (todayRecord is null || todayRecord.IsFullDayLeave || !todayRecord.FirstPunch.HasValue)
         {
             return new DepartureRecommendation();
         }
 
-        var creditedLeave = IntervalMath.Intersect(
-            todayRecord.LeaveSegments.Select(s => s.ToInterval()),
-            IntervalMath.StandardWorkIntervals);
+        var rules = ruleConfig ?? AttendanceRuleConfig.CreateDefault();
+        var standardDailyHours = rules.StandardDailyHours;
+        var standardWorkIntervals = rules.StandardWorkIntervals;
+        var coreWorkIntervals = rules.CoreWorkIntervals;
+        var restIntervals = rules.RestIntervals;
 
-        // 计算未被请假覆盖的最晚核心工时结束点（默认 17:30，若下午整段请假则为 12:00）
-        var uncoveredCore = IntervalMath.Subtract(IntervalMath.CoreWorkIntervals, creditedLeave);
+        var creditedLeave = IntervalMath.Intersect(
+            todayRecord.LeaveSegments.Where(s => s.Kind == LeaveSegmentKind.Leave).Select(s => s.ToInterval()),
+            standardWorkIntervals);
+
+        var businessTrip = IntervalMath.Subtract(
+            todayRecord.LeaveSegments.Where(s => s.Kind == LeaveSegmentKind.BusinessTrip).Select(s => s.ToInterval()),
+            restIntervals);
+
+        var preCovered = IntervalMath.Union(creditedLeave, businessTrip);
+
+        // 宽限期内免计欠工时；超过宽限期则宽限失效，从 CoreStart 起算迟到异常时段
+        var lateAnomalyIntervals = new List<TimeInterval>();
+        var graceIntervals = new List<TimeInterval>();
+        if (todayRecord.FirstPunch.Value > rules.CoreStart)
+        {
+            var beforePunchCore = IntervalMath.Intersect(
+                coreWorkIntervals,
+                [new TimeInterval(rules.CoreStart, todayRecord.FirstPunch.Value)]);
+            var uncoveredBeforePunch = IntervalMath.Subtract(beforePunchCore, preCovered);
+            if (todayRecord.FirstPunch.Value <= rules.LateGraceDeadline)
+            {
+                graceIntervals = uncoveredBeforePunch;
+            }
+            else
+            {
+                lateAnomalyIntervals = uncoveredBeforePunch;
+            }
+        }
+
+        var lateAnomalyDuration = IntervalMath.TotalDuration(lateAnomalyIntervals);
+        var nonDeficitCovered = IntervalMath.Union(
+            IntervalMath.Union(preCovered, graceIntervals),
+            lateAnomalyIntervals);
+
+        // 计算未被请假/公干覆盖的最晚核心工时结束点（默认 17:30，若下午整段请假则为 12:00）
+        var uncoveredCore = IntervalMath.Subtract(coreWorkIntervals, preCovered);
         TimeSpan? latestCoreEnd = uncoveredCore.Count > 0 ? uncoveredCore[^1].End : null;
 
         var exactEightHour = IntervalMath.FindDepartureTime(
             todayRecord.FirstPunch.Value,
-            creditedLeave,
-            IntervalMath.StandardDailyHours);
+            nonDeficitCovered,
+            standardDailyHours,
+            rules);
 
         TimeSpan? safeEightHour = exactEightHour;
         var needsCoreWait = false;
@@ -232,7 +337,7 @@ public sealed class AttendanceCalculator
         }
 
         // 补平截至昨日欠工时（或抵扣昨日余工时）所需的今日目标工时
-        var catchUpTarget = IntervalMath.StandardDailyHours - netBalanceBeforeToday;
+        var catchUpTarget = standardDailyHours - netBalanceBeforeToday;
         if (catchUpTarget < TimeSpan.Zero)
         {
             catchUpTarget = TimeSpan.Zero;
@@ -240,8 +345,9 @@ public sealed class AttendanceCalculator
 
         var exactCatchUp = IntervalMath.FindDepartureTime(
             todayRecord.FirstPunch.Value,
-            creditedLeave,
-            catchUpTarget);
+            nonDeficitCovered,
+            catchUpTarget,
+            rules);
 
         TimeSpan? safeCatchUp = exactCatchUp;
         if (exactCatchUp.HasValue && latestCoreEnd.HasValue && exactCatchUp.Value < latestCoreEnd.Value)
@@ -255,7 +361,8 @@ public sealed class AttendanceCalculator
             SafeEightHourDeparture = safeEightHour,
             EarlyArrivalNeedsCoreHourWait = needsCoreWait,
             ExactCatchUpDeparture = exactCatchUp,
-            SafeCatchUpDeparture = safeCatchUp
+            SafeCatchUpDeparture = safeCatchUp,
+            TodayLateAnomalyDuration = lateAnomalyDuration
         };
     }
 
@@ -279,13 +386,37 @@ public sealed class AttendanceCalculator
             records,
             referenceToday,
             includeTodayInStats,
-            overrideMonthPayDays: null);
+            overrideMonthPayDays: null,
+            isCrossMonthTruncated: false);
     }
 
     /// <summary>
-    /// 计算某一周（周一至周日）的考勤明细与当周工时汇总；报酬按参考日期所在月份的计薪天折算。
+    /// 计算某一周（周一至周日）的考勤明细与当周工时汇总；
+    /// 若该周跨月，则按 anyDateInWeek 所属自然月截断（HR 工时不跨月冲抵）。
     /// </summary>
     public PeriodSummary CalculateWeekSummary(
+        InternProfile profile,
+        DateOnly anyDateInWeek,
+        IReadOnlyDictionary<DateOnly, DailyAttendance> records,
+        DateOnly referenceToday,
+        bool includeTodayInStats = false)
+    {
+        var segments = CalculateWeekSummarySegments(
+            profile,
+            anyDateInWeek,
+            records,
+            referenceToday,
+            includeTodayInStats);
+
+        return segments.First(s =>
+            s.StartDate.Year == anyDateInWeek.Year && s.StartDate.Month == anyDateInWeek.Month);
+    }
+
+    /// <summary>
+    /// 计算某一周（周一至周日）按自然月截断后的分段汇总：
+    /// 未跨月返回 1 段；跨月时按月末/月初拆分为 2 段分别独立计算，不跨月合并工时盈亏。
+    /// </summary>
+    public IReadOnlyList<PeriodSummary> CalculateWeekSummarySegments(
         InternProfile profile,
         DateOnly anyDateInWeek,
         IReadOnlyDictionary<DateOnly, DailyAttendance> records,
@@ -296,15 +427,47 @@ public sealed class AttendanceCalculator
         var monday = anyDateInWeek.AddDays(-daysSinceMonday);
         var sunday = monday.AddDays(6);
 
-        var monthPayDays = CountMonthPayDays(anyDateInWeek.Year, anyDateInWeek.Month);
-        return CalculateRangeSummary(
+        if (monday.Year == sunday.Year && monday.Month == sunday.Month)
+        {
+            var monthPayDays = CountMonthPayDays(monday.Year, monday.Month);
+            return
+            [
+                CalculateRangeSummary(
+                    profile,
+                    monday,
+                    sunday,
+                    records,
+                    referenceToday,
+                    includeTodayInStats,
+                    overrideMonthPayDays: monthPayDays,
+                    isCrossMonthTruncated: false)
+            ];
+        }
+
+        var firstMonthEnd = new DateOnly(monday.Year, monday.Month, DateTime.DaysInMonth(monday.Year, monday.Month));
+        var secondMonthStart = firstMonthEnd.AddDays(1);
+
+        var firstSegment = CalculateRangeSummary(
             profile,
             monday,
+            firstMonthEnd,
+            records,
+            referenceToday,
+            includeTodayInStats,
+            overrideMonthPayDays: CountMonthPayDays(monday.Year, monday.Month),
+            isCrossMonthTruncated: true);
+
+        var secondSegment = CalculateRangeSummary(
+            profile,
+            secondMonthStart,
             sunday,
             records,
             referenceToday,
             includeTodayInStats,
-            overrideMonthPayDays: monthPayDays);
+            overrideMonthPayDays: CountMonthPayDays(sunday.Year, sunday.Month),
+            isCrossMonthTruncated: true);
+
+        return [firstSegment, secondSegment];
     }
 
     public int CountMonthPayDays(int year, int month)
@@ -330,8 +493,15 @@ public sealed class AttendanceCalculator
         IReadOnlyDictionary<DateOnly, DailyAttendance> records,
         DateOnly referenceToday,
         bool includeTodayInStats,
-        int? overrideMonthPayDays)
+        int? overrideMonthPayDays,
+        bool isCrossMonthTruncated)
     {
+        var rules = profile.RuleConfig ?? AttendanceRuleConfig.CreateDefault();
+        var standardDailyHours = rules.StandardDailyHours;
+        var standardWorkIntervals = rules.StandardWorkIntervals;
+        var coreWorkIntervals = rules.CoreWorkIntervals;
+        var dailySeconds = standardDailyHours > TimeSpan.Zero ? (decimal)standardDailyHours.TotalSeconds : 28800m;
+
         var days = new List<DailyCalculationResult>();
         var payDaysInRange = 0;
         var activeWorkdays = 0;
@@ -339,13 +509,18 @@ public sealed class AttendanceCalculator
 
         var targetSeconds = 0L;
         var creditedSoFarSeconds = 0L;
+        var anomalySoFarSeconds = 0L;
         var netBalanceSoFarSeconds = 0L;
         var remainingWorkdaysCount = 0;
         var remainingFutureLeaveSeconds = 0L;
+        var remainingFutureAnomalySeconds = 0L;
 
         var leaveDeductionDays = 0m;
+        var anomalyDeductionDays = 0m;
         var baseSalaryAttendanceDays = 0m;
         var pendingAnomalyCount = 0;
+        var pendingCoreAnomalyCount = 0;
+        var pendingPartialLeaveReminderCount = 0;
 
         for (var d = startDate; d <= endDate; d = d.AddDays(1))
         {
@@ -378,46 +553,74 @@ public sealed class AttendanceCalculator
             activeWorkdays++;
             targetSeconds += (long)dayResult.RequiredWorkTime.TotalSeconds;
             leaveDeductionDays += dayResult.LeaveSalaryDeductionDays;
+            anomalyDeductionDays += dayResult.AnomalySalaryDeductionDays;
             baseSalaryAttendanceDays += dayResult.BaseSalaryAttendanceDays;
 
             if (dayResult.HasPendingAnomaly)
             {
                 pendingAnomalyCount++;
+                if (dayResult.HasCoreAnomaly)
+                {
+                    pendingCoreAnomalyCount++;
+                }
+                else if (dayResult.IsOnlyPartialLeaveReminder)
+                {
+                    pendingPartialLeaveReminderCount++;
+                }
             }
 
-            var isCountedAsPast = d < referenceToday || (d == referenceToday && includeTodayInStats);
+            var isCountedAsPast = d < referenceToday || (d == referenceToday && (includeTodayInStats || dayResult.LastPunch.HasValue));
             if (isCountedAsPast)
             {
                 creditedSoFarSeconds += (long)dayResult.CreditedWorkTime.TotalSeconds;
+                anomalySoFarSeconds += (long)dayResult.AnomalyDuration.TotalSeconds;
                 netBalanceSoFarSeconds += (long)dayResult.NetDelta.TotalSeconds;
             }
             else
             {
-                // 今天（未计入统计时）与未来工作日：
-                // 若已预先设为全天请假，则计入满勤 8h，无需再打卡均摊
-                if (dayResult.IsFullDayLeave)
+                // 今天（尚未打末次卡时）与未来工作日：
+                // 1. 全天请假或手填请假已覆盖满基准工时：归入未来请假覆盖工时（不提前虚增“已累计工时”），不计入剩余待打卡天数；
+                // 2. 仅覆盖全部核心时段（如 09:00-17:30 共 7h）且当日未打卡：当天不需来打卡，核心请假时长归入未来请假覆盖，剩余弹性工时均摊到其他工作日。
+                var creditedLeaveIntervals = IntervalMath.Intersect(
+                    dayResult.LeaveSegments.Where(s => s.Kind == LeaveSegmentKind.Leave).Select(s => s.ToInterval()),
+                    standardWorkIntervals);
+                var isAllCoreCoveredByLeave = !dayResult.IsFullDayLeave
+                    && dayResult.LeaveCreditedTime > TimeSpan.Zero
+                    && IntervalMath.Subtract(coreWorkIntervals, creditedLeaveIntervals).Count == 0;
+                var isOffAllDayByLeave = dayResult.IsFullDayLeave
+                    || dayResult.LeaveCreditedTime >= dayResult.RequiredWorkTime
+                    || (isAllCoreCoveredByLeave && !dayResult.FirstPunch.HasValue);
+
+                if (isOffAllDayByLeave)
                 {
-                    creditedSoFarSeconds += (long)IntervalMath.StandardDailyHours.TotalSeconds;
+                    var coveredLeaveSec = dayResult.IsFullDayLeave
+                        ? (long)standardDailyHours.TotalSeconds
+                        : (long)dayResult.LeaveCreditedTime.TotalSeconds;
+                    remainingFutureLeaveSeconds += coveredLeaveSec;
                 }
                 else
                 {
                     remainingWorkdaysCount++;
-                    // 若未来某天已有部分请假，这部分工时已由请假覆盖（不需补班）
                     remainingFutureLeaveSeconds += (long)dayResult.LeaveCreditedTime.TotalSeconds;
+                    remainingFutureAnomalySeconds += (long)dayResult.AnomalyDuration.TotalSeconds;
                 }
             }
         }
 
-        // 距离满勤还差多少打卡工时 = 总目标 - 已累计计入工时 - 未来已请假覆盖工时
-        var remainingSeconds = Math.Max(0L, targetSeconds - creditedSoFarSeconds - remainingFutureLeaveSeconds);
+        // 距离满勤（0 欠工时）还差多少打卡工时：
+        // = 总目标 - 已累计计入工时 - 已发生异常时段(不计欠工时) - 未来/今日已请假覆盖工时 - 今日已发生迟到异常时段
+        var remainingSeconds = Math.Max(
+            0L,
+            targetSeconds - creditedSoFarSeconds - anomalySoFarSeconds - remainingFutureLeaveSeconds - remainingFutureAnomalySeconds);
         TimeSpan? averageDaily = remainingWorkdaysCount > 0
             ? TimeSpan.FromSeconds((long)Math.Ceiling((double)remainingSeconds / remainingWorkdaysCount))
             : null;
 
-        // 薪资净欠工时扣减：仅当净盈亏为负时按 欠工时/8h 扣减实际出勤天数
+        // 薪资净欠工时扣减：仅当净盈亏为负时按 欠工时/基准日工时 扣减实际出勤天数（异常时段已独立扣减，不会被加班冲抵；加班封顶 100%）
         var deficitSecondsForSalary = netBalanceSoFarSeconds < 0 ? -netBalanceSoFarSeconds : 0L;
-        var deficitDeductionDays = (decimal)deficitSecondsForSalary / (decimal)IntervalMath.StandardDailyHours.TotalSeconds;
-        var expectedAttendanceDays = Math.Max(0m, baseSalaryAttendanceDays - deficitDeductionDays);
+        var deficitDeductionDays = (decimal)deficitSecondsForSalary / dailySeconds;
+        var maxAttendanceDays = (decimal)(activeWorkdays + activeStatutoryHolidays);
+        var expectedAttendanceDays = Math.Min(maxAttendanceDays, Math.Max(0m, baseSalaryAttendanceDays - deficitDeductionDays));
 
         var effectivePayDays = overrideMonthPayDays ?? payDaysInRange;
         var expectedPreTaxPay = effectivePayDays > 0
@@ -438,18 +641,23 @@ public sealed class AttendanceCalculator
             ActiveStatutoryHolidays = activeStatutoryHolidays,
             TargetWorkTime = TimeSpan.FromSeconds(targetSeconds),
             CreditedWorkTimeSoFar = TimeSpan.FromSeconds(creditedSoFarSeconds),
+            AnomalyDurationSoFar = TimeSpan.FromSeconds(anomalySoFarSeconds),
             NetBalanceSoFar = TimeSpan.FromSeconds(netBalanceSoFarSeconds),
             RemainingWorkTimeToFullAttendance = TimeSpan.FromSeconds(remainingSeconds),
             RemainingWorkdaysCount = remainingWorkdaysCount,
             AverageDailyWorkTimeNeeded = averageDaily,
             LeaveDeductionDays = leaveDeductionDays,
+            AnomalyDeductionDays = anomalyDeductionDays,
             DeficitDeductionDays = deficitDeductionDays,
             ExpectedAttendanceDays = expectedAttendanceDays,
             MonthlySalaryBase = profile.TotalMonthlyBase,
             ExpectedPreTaxPay = expectedPreTaxPay,
             EstimatedTax = estimatedTax,
             EstimatedAfterTaxPay = estimatedAfterTaxPay,
-            PendingAnomalyCount = pendingAnomalyCount
+            PendingAnomalyCount = pendingAnomalyCount,
+            PendingCoreAnomalyCount = pendingCoreAnomalyCount,
+            PendingPartialLeaveReminderCount = pendingPartialLeaveReminderCount,
+            IsCrossMonthTruncated = isCrossMonthTruncated
         };
     }
 
@@ -480,76 +688,90 @@ public sealed class AttendanceCalculator
         return Math.Round(rawTax, 2, MidpointRounding.AwayFromZero);
     }
 
-    private static AnomalyFlags DetectAnomalies(
+    private static (AnomalyFlags Flags, TimeSpan AnomalyDuration) DetectAnomaliesAndDuration(
+        AttendanceRuleConfig rules,
         TimeSpan? firstPunch,
         TimeSpan? lastPunch,
+        bool hasValidPunchPair,
+        bool hasEffectiveWork,
+        IReadOnlyList<TimeInterval> coveredIntervals,
         IReadOnlyList<TimeInterval> creditedLeaveIntervals,
         TimeSpan leaveCreditedTime,
-        bool isFinalized,
-        bool isTodayInProgress)
+        bool isFinalized)
     {
         var flags = AnomalyFlags.None;
+        var standardDailyHours = rules.StandardDailyHours;
+        var coreWorkIntervals = rules.CoreWorkIntervals;
 
-        if (leaveCreditedTime > TimeSpan.Zero)
+        // 仅非全天请假标记弱化提醒；若请假时段已覆盖满基准工时，等同全天请假，不标 PartialLeave
+        if (leaveCreditedTime > TimeSpan.Zero && leaveCreditedTime < standardDailyHours)
         {
             flags |= AnomalyFlags.PartialLeave;
         }
 
-        if (isTodayInProgress)
+        if (!isFinalized)
         {
-            // 今日上班中：若已打上班卡且晚于 09:00，立即提示迟到（除非 09:00~上班卡 的核心工时被请假覆盖）
-            if (firstPunch.HasValue && firstPunch.Value > IntervalMath.CoreStart)
+            // 未来日期：仅若已预先设置部分请假时保留 PartialLeave，不报缺卡、无异常时段
+            return (flags, TimeSpan.Zero);
+        }
+
+        // 已完结工作日（过去日期，或今日已打下班卡/手动计入今日）
+        if (!hasEffectiveWork)
+        {
+            // HR 规则一例 2：全天无打卡、无外出公干且无请假，整日基准工时均为考勤异常时段（旷工/缺卡），不计欠工时
+            if (leaveCreditedTime == TimeSpan.Zero)
+            {
+                flags |= AnomalyFlags.MissingPunch;
+                return (flags, standardDailyHours);
+            }
+
+            // HR 规则四：若请假已完全覆盖全部核心工时（如 09:00-17:30 或 08:00-17:30），无缺卡异常
+            var uncoveredCoreWithoutPunch = IntervalMath.Subtract(coreWorkIntervals, creditedLeaveIntervals);
+            if (uncoveredCoreWithoutPunch.Count > 0)
+            {
+                flags |= AnomalyFlags.MissingPunch;
+                return (flags, IntervalMath.TotalDuration(uncoveredCoreWithoutPunch));
+            }
+
+            return (flags, TimeSpan.Zero);
+        }
+
+        // 有打卡记录时检测迟到（超过宽限期才算迟到，且宽限失效从 CoreStart 起算）与早退
+        if (hasValidPunchPair)
+        {
+            if (firstPunch!.Value > rules.LateGraceDeadline)
             {
                 var beforePunchCore = IntervalMath.Intersect(
-                    IntervalMath.CoreWorkIntervals,
-                    [new TimeInterval(IntervalMath.CoreStart, firstPunch.Value)]);
-                var uncoveredLate = IntervalMath.Subtract(beforePunchCore, creditedLeaveIntervals);
+                    coreWorkIntervals,
+                    [new TimeInterval(rules.CoreStart, firstPunch.Value)]);
+                var uncoveredLate = IntervalMath.Subtract(beforePunchCore, coveredIntervals);
                 if (uncoveredLate.Count > 0)
                 {
                     flags |= AnomalyFlags.Late;
                 }
             }
 
-            return flags;
+            if (lastPunch!.Value < rules.CoreEnd)
+            {
+                var afterPunchCore = IntervalMath.Intersect(
+                    coreWorkIntervals,
+                    [new TimeInterval(lastPunch.Value, rules.CoreEnd)]);
+                var uncoveredEarly = IntervalMath.Subtract(afterPunchCore, coveredIntervals);
+                if (uncoveredEarly.Count > 0)
+                {
+                    flags |= AnomalyFlags.EarlyLeave;
+                }
+            }
         }
 
-        if (!isFinalized)
-        {
-            // 未来日期：仅若已预先设置部分请假时保留 PartialLeave，不报缺卡
-            return flags;
-        }
-
-        // 已完结工作日（过去日期，或今日已打下班卡/手动计入今日）
-        if (!firstPunch.HasValue || !lastPunch.HasValue || lastPunch.Value <= firstPunch.Value)
+        // 未被打卡、外出公干、请假与宽限覆盖的核心工时即为考勤异常时段（不计入欠工时）
+        var uncoveredCore = IntervalMath.Subtract(coreWorkIntervals, coveredIntervals);
+        var anomalyDuration = IntervalMath.TotalDuration(uncoveredCore);
+        if (!hasValidPunchPair && anomalyDuration > TimeSpan.Zero)
         {
             flags |= AnomalyFlags.MissingPunch;
-            return flags;
         }
 
-        if (firstPunch.Value > IntervalMath.CoreStart)
-        {
-            var beforePunchCore = IntervalMath.Intersect(
-                IntervalMath.CoreWorkIntervals,
-                [new TimeInterval(IntervalMath.CoreStart, firstPunch.Value)]);
-            var uncoveredLate = IntervalMath.Subtract(beforePunchCore, creditedLeaveIntervals);
-            if (uncoveredLate.Count > 0)
-            {
-                flags |= AnomalyFlags.Late;
-            }
-        }
-
-        if (lastPunch.Value < IntervalMath.CoreEnd)
-        {
-            var afterPunchCore = IntervalMath.Intersect(
-                IntervalMath.CoreWorkIntervals,
-                [new TimeInterval(lastPunch.Value, IntervalMath.CoreEnd)]);
-            var uncoveredEarly = IntervalMath.Subtract(afterPunchCore, creditedLeaveIntervals);
-            if (uncoveredEarly.Count > 0)
-            {
-                flags |= AnomalyFlags.EarlyLeave;
-            }
-        }
-
-        return flags;
+        return (flags, anomalyDuration);
     }
 }

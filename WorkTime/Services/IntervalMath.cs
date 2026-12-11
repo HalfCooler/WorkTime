@@ -167,16 +167,22 @@ public static class IntervalMath
     }
 
     /// <summary>
-    /// 推算从 firstPunch 开始，结合已有请假覆盖区间，凑满 targetDuration 有效工时的最早下班时间。
-    /// 若当日考勤窗口（至次日 04:59:59）内无法完成，返回 null。
+    /// 推算从 firstPunch 开始，结合已有请假/宽限覆盖区间，凑满 targetDuration 有效工时的最早下班时间。
+    /// 若当日考勤窗口内无法完成，返回 null。
     /// </summary>
     public static TimeSpan? FindDepartureTime(
         TimeSpan firstPunch,
         IEnumerable<TimeInterval> creditedLeaveIntervals,
-        TimeSpan targetDuration)
+        TimeSpan targetDuration,
+        AttendanceRuleConfig? rules = null)
     {
+        var dayStart = rules?.DayStartOffset ?? TimeInterval.DayStartOffset;
+        var dayEndExclusive = rules?.DayEndExclusiveOffset ?? TimeInterval.DayEndExclusiveOffset;
+        var dayEndMax = rules?.DayEndMaxOffset ?? TimeInterval.DayEndMaxOffset;
+        IReadOnlyList<TimeInterval> restIntervals = rules?.RestIntervals ?? RestIntervals;
+
         var start = TimeInterval.TruncateToSeconds(firstPunch);
-        if (start < TimeInterval.DayStartOffset || start > TimeInterval.DayEndMaxOffset)
+        if (start < dayStart || start > dayEndMax)
         {
             return null;
         }
@@ -188,9 +194,9 @@ public static class IntervalMath
             return start;
         }
 
-        var blocked = Union(RestIntervals, alreadyCovered);
+        var blocked = Union(restIntervals, alreadyCovered);
         var earnable = Subtract(
-            [new TimeInterval(start, TimeInterval.DayEndExclusiveOffset)],
+            [new TimeInterval(start, dayEndExclusive)],
             blocked);
 
         foreach (var seg in earnable)
@@ -198,7 +204,7 @@ public static class IntervalMath
             if (seg.Duration >= remaining)
             {
                 var departure = seg.Start + remaining;
-                return departure <= TimeInterval.DayEndMaxOffset ? departure : null;
+                return departure <= dayEndMax ? departure : null;
             }
 
             remaining -= seg.Duration;

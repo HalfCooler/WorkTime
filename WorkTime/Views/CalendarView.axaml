@@ -30,6 +30,18 @@
                     Command="{Binding SwitchToWeekViewCommand}" Content="周视图" />
           </Grid>
 
+          <Border IsVisible="{Binding IsCrossMonthWeekView}"
+                  Background="#EFF6FF"
+                  BorderBrush="#BFDBFE"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="10,6">
+            <TextBlock Text="{Binding CrossMonthWeekHint}"
+                       Foreground="#1D4ED8"
+                       FontSize="12"
+                       TextWrapping="Wrap" />
+          </Border>
+
           <!-- 星期表头 -->
           <UniformGrid Columns="7" Margin="0,4,0,0">
             <TextBlock Text="一" HorizontalAlignment="Center" Classes="muted" />
@@ -84,10 +96,15 @@
           <TextBlock Text="{Binding SelectedDaySummaryText}" Classes="muted" TextWrapping="Wrap" />
 
           <Border IsVisible="{Binding SelectedDayHasAnomalies}"
-                  Background="#FEF2F2" CornerRadius="8" Padding="10,6">
+                  Background="{Binding SelectedDayAnomalyBackground, Converter={x:Static conv:HexToBrushConverter.Instance}}"
+                  CornerRadius="8" Padding="10,6">
             <StackPanel Spacing="4">
-              <TextBlock Text="{Binding SelectedDayAnomalyText}" Foreground="#DC2626" FontSize="12" TextWrapping="Wrap" />
-              <CheckBox IsChecked="{Binding EditAnomalyResolved}" Content="已处理此日考勤异常" Foreground="#991B1B" />
+              <TextBlock Text="{Binding SelectedDayAnomalyText}"
+                         Foreground="{Binding SelectedDayAnomalyForeground, Converter={x:Static conv:HexToBrushConverter.Instance}}"
+                         FontSize="12" TextWrapping="Wrap" />
+              <CheckBox IsChecked="{Binding EditAnomalyResolved}"
+                        Content="{Binding SelectedDayAnomalyCheckboxText}"
+                        Foreground="{Binding SelectedDayAnomalyCheckboxForeground, Converter={x:Static conv:HexToBrushConverter.Instance}}" />
             </StackPanel>
           </Border>
 

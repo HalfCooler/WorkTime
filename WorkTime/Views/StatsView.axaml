@@ -32,8 +32,67 @@
         </StackPanel>
       </Border>
 
-      <!-- 工时进度卡片 -->
-      <Border Classes="card">
+      <!-- 跨月周提示与分段统计卡片 -->
+      <StackPanel IsVisible="{Binding IsCrossMonthWeek}" Spacing="10">
+        <Border Background="#EFF6FF"
+                BorderBrush="#BFDBFE"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="12,10">
+          <TextBlock Text="{Binding CrossMonthNoticeText}"
+                     Foreground="#1D4ED8"
+                     FontSize="12"
+                     TextWrapping="Wrap" />
+        </Border>
+
+        <ItemsControl ItemsSource="{Binding CrossMonthWeekSegments}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:CrossMonthWeekSegmentViewModel">
+              <Border Classes="card" Margin="0,0,0,10">
+                <StackPanel Spacing="10">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding SegmentTitle}" Classes="card-title" />
+                    <TextBlock Grid.Column="1" Text="{Binding CompletionPercentText}" FontWeight="Bold" Foreground="#2563EB" />
+                  </Grid>
+
+                  <ProgressBar Minimum="0" Maximum="100" Value="{Binding CompletionPercent}" Height="8" CornerRadius="4" />
+
+                  <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                    <StackPanel Grid.Column="0" Spacing="2">
+                      <TextBlock Text="已计入工时" Classes="muted" />
+                      <TextBlock Text="{Binding CreditedDisplay}" FontSize="15" FontWeight="Bold" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Text="本段目标工时" Classes="muted" />
+                      <TextBlock Text="{Binding TargetDisplay}" FontSize="15" FontWeight="Bold" />
+                    </StackPanel>
+                  </Grid>
+
+                  <Border CornerRadius="10" Padding="10"
+                          Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Text="{Binding NetBalanceLabel}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1"
+                                 Text="{Binding NetBalanceDisplay}"
+                                 Foreground="{Binding NetBalanceColor, Converter={x:Static conv:HexToBrushConverter.Instance}}"
+                                 FontSize="15" FontWeight="Bold" />
+                    </Grid>
+                  </Border>
+
+                  <TextBlock IsVisible="{Binding HasAnomalyDuration}"
+                             Text="{Binding AnomalyDurationText}"
+                             Foreground="#DC2626"
+                             FontSize="12"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+
+      <!-- 工时进度卡片（月度视图 / 未跨月周视图） -->
+      <Border Classes="card" IsVisible="{Binding IsSinglePeriodProgressVisible}">
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Text="周期工时进度" Classes="card-title" />
@@ -63,6 +122,12 @@
                          FontSize="16" FontWeight="Bold" />
             </Grid>
           </Border>
+
+          <TextBlock IsVisible="{Binding HasPeriodAnomalyDuration}"
+                     Text="{Binding PeriodAnomalyDurationText}"
+                     Foreground="#DC2626"
+                     FontSize="12"
+                     TextWrapping="Wrap" />
         </StackPanel>
       </Border>
 
@@ -131,11 +196,14 @@
           <ItemsControl ItemsSource="{Binding PendingAnomalies}" IsVisible="{Binding HasPendingAnomalies}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:AnomalyItemViewModel">
-                <Border Margin="0,4,0,0" Padding="10,8" CornerRadius="8" Background="#FEF2F2">
+                <Border Margin="0,4,0,0" Padding="10,8" CornerRadius="8"
+                        Background="{Binding CardBackground, Converter={x:Static conv:HexToBrushConverter.Instance}}">
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <StackPanel Spacing="2">
-                      <TextBlock Text="{Binding DateText}" FontWeight="SemiBold" Foreground="#991B1B" />
-                      <TextBlock Text="{Binding ReasonText}" FontSize="12" Foreground="#DC2626" TextWrapping="Wrap" />
+                      <TextBlock Text="{Binding DateText}" FontWeight="SemiBold"
+                                 Foreground="{Binding DateColor, Converter={x:Static conv:HexToBrushConverter.Instance}}" />
+                      <TextBlock Text="{Binding ReasonText}" FontSize="12" TextWrapping="Wrap"
+                                 Foreground="{Binding ReasonColor, Converter={x:Static conv:HexToBrushConverter.Instance}}" />
                     </StackPanel>
                     <Button Grid.Column="1" Classes="subtle" Content="已处理" VerticalAlignment="Center"
                             Command="{Binding $parent[UserControl].((vm:StatsViewModel)DataContext).MarkAnomalyResolvedCommand}"

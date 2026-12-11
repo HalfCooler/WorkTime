@@ -24,22 +24,22 @@
             </Border>
           </Grid>
 
-          <!-- 异常警告横幅 -->
+          <!-- 异常/流程提醒横幅 -->
           <Border IsVisible="{Binding HasAnomalies}"
-                  Background="#FEF2F2"
-                  BorderBrush="#FECACA"
+                  Background="{Binding AnomalyBannerBackground, Converter={x:Static conv:HexToBrushConverter.Instance}}"
+                  BorderBrush="{Binding AnomalyBannerBorder, Converter={x:Static conv:HexToBrushConverter.Instance}}"
                   BorderThickness="1"
                   CornerRadius="10"
                   Padding="10,8">
             <StackPanel Spacing="6">
               <TextBlock Text="{Binding AnomalySummaryText}"
-                         Foreground="#DC2626"
+                         Foreground="{Binding AnomalyBannerForeground, Converter={x:Static conv:HexToBrushConverter.Instance}}"
                          FontSize="13"
                          FontWeight="SemiBold"
                          TextWrapping="Wrap" />
               <CheckBox IsChecked="{Binding AnomalyResolved}"
-                        Content="已在公司系统处理此考勤异常"
-                        Foreground="#991B1B" />
+                        Content="{Binding AnomalyCheckboxText}"
+                        Foreground="{Binding AnomalyCheckboxForeground, Converter={x:Static conv:HexToBrushConverter.Instance}}" />
             </StackPanel>
           </Border>
 
