@@ -23,11 +23,18 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
         DateOnly date,
         bool isCurrentScope,
         bool isToday,
-        DailyCalculationResult calc)
+        DailyCalculationResult calc,
+        TimeSpan? displayCreditedWorkTime = null)
     {
         Date = date;
         IsCurrentScope = isCurrentScope;
         IsToday = isToday;
+
+        var creditedForDisplay = displayCreditedWorkTime ?? calc.CreditedWorkTime;
+        var isSpreadPreview = displayCreditedWorkTime.HasValue;
+        var displayNetDelta = isSpreadPreview
+            ? creditedForDisplay + calc.AnomalyDuration - calc.RequiredWorkTime
+            : calc.NetDelta;
 
         var isMakeupWorkday = calc.DayKind == DayKind.Workday &&
                               (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
@@ -70,26 +77,26 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
         else if (calc.IsFullDayLeave || calc.LeaveCreditedTime >= calc.RequiredWorkTime && calc.RequiredWorkTime > TimeSpan.Zero)
         {
             ShortTag = "请假";
-            HoursText = "满勤";
+            HoursText = isSpreadPreview ? FormatHours(creditedForDisplay) : "满勤";
             StatusColor = "#3B82F6";
         }
         else if (calc.HasPendingCoreAnomaly)
         {
             ShortTag = "异常";
-            HoursText = calc.CreditedWorkTime > TimeSpan.Zero ? $"{calc.CreditedWorkTime.TotalHours:0.0}h" : "缺";
+            HoursText = creditedForDisplay > TimeSpan.Zero ? FormatHours(creditedForDisplay) : "缺";
             StatusColor = "#EF4444";
         }
         else if (calc.HasPendingAnomaly)
         {
             ShortTag = "待办";
-            HoursText = calc.CreditedWorkTime > TimeSpan.Zero ? $"{calc.CreditedWorkTime.TotalHours:0.0}h" : "假";
+            HoursText = creditedForDisplay > TimeSpan.Zero ? FormatHours(creditedForDisplay) : "假";
             StatusColor = "#F59E0B";
         }
-        else if (calc.CreditedWorkTime > TimeSpan.Zero)
+        else if (creditedForDisplay > TimeSpan.Zero || calc.CreditedWorkTime > TimeSpan.Zero)
         {
-            ShortTag = calc.NetDelta < TimeSpan.Zero ? "欠" : "满";
-            HoursText = $"{calc.CreditedWorkTime.TotalHours:0.0}h";
-            StatusColor = calc.NetDelta < TimeSpan.Zero ? "#F59E0B" : "#16A34A";
+            ShortTag = displayNetDelta < TimeSpan.Zero ? "欠" : "满";
+            HoursText = FormatHours(creditedForDisplay);
+            StatusColor = displayNetDelta < TimeSpan.Zero ? "#F59E0B" : "#16A34A";
         }
         else
         {
@@ -98,6 +105,8 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
             StatusColor = "#CBD5E1";
         }
     }
+
+    private static string FormatHours(TimeSpan hours) => $"{hours.TotalHours:0.0}h";
 }
 
 public partial class CalendarViewModel : ViewModelBase
@@ -129,6 +138,8 @@ public partial class CalendarViewModel : ViewModelBase
     [ObservableProperty] private string _selectedDayAnomalyCheckboxText = "已处理此日考勤异常";
     [ObservableProperty] private bool _isCrossMonthWeekView;
     [ObservableProperty] private string _crossMonthWeekHint = string.Empty;
+    [ObservableProperty] private bool _spreadExcessHours;
+    [ObservableProperty] private string _spreadExcessHint = string.Empty;
 
     public ObservableCollection<CalendarDayCellViewModel> DayCells { get; } = [];
     public ObservableCollection<LeaveSegmentItemViewModel> SelectedDayLeaves { get; } = [];
@@ -179,22 +190,80 @@ public partial class CalendarViewModel : ViewModelBase
         }
 
         var records = _state.GetRangeRecords(gridStart, gridEnd);
-        DayCells.Clear();
+        var dayEntries = new List<(DateOnly Date, bool InScope, DailyCalculationResult Calc)>();
 
         for (var d = gridStart; d <= gridEnd; d = d.AddDays(1))
         {
             records.TryGetValue(d, out var rec);
             var calc = _state.Calculator.CalculateDay(_state.Profile, d, rec, today);
             var inScope = !IsMonthView || (d.Year == AnchorDate.Year && d.Month == AnchorDate.Month);
-            var cell = new CalendarDayCellViewModel(d, inScope, d == today, calc)
+            dayEntries.Add((d, inScope, calc));
+        }
+
+        IReadOnlyDictionary<DateOnly, TimeSpan>? spreadByDate = null;
+        if (SpreadExcessHours)
+        {
+            var todayRecord = _state.GetAttendance(today);
+            var todaySettled = todayRecord?.LastPunch.HasValue == true || todayRecord?.IsFullDayLeave == true;
+            var cutoff = todaySettled ? today : today.AddDays(-1);
+            var standard = _state.Profile.RuleConfig.StandardDailyHours;
+
+            var snapshots = dayEntries
+                .Where(x => x.InScope)
+                .Select(x => new AttendanceRedistribution.DayHoursSnapshot(
+                    x.Date,
+                    x.Calc.CreditedWorkTime,
+                    x.Calc.RequiredWorkTime,
+                    x.Calc.AnomalyDuration))
+                .ToList();
+
+            var fillResult = AttendanceRedistribution.FillDeficitsWithExcess(snapshots, standard, cutoff);
+            spreadByDate = fillResult.DisplayCreditedWorkTime;
+
+            var cutoffLabel = todaySettled
+                ? $"今天（{cutoff:MM/dd} 已下班结算）"
+                : $"昨天（{cutoff:MM/dd}；今天尚未下班结算）";
+
+            if (fillResult.RemainingExcess > TimeSpan.Zero)
             {
-                IsSelected = d == SelectedDate
-            };
-            DayCells.Add(cell);
+                SpreadExcessHint =
+                    $"还剩 {TimeInterval.FormatDuration(fillResult.RemainingExcess)} 工时可抵消（已补齐至{cutoffLabel}，仅预览）。";
+            }
+            else if (fillResult.TotalDeficitFilled > TimeSpan.Zero)
+            {
+                SpreadExcessHint =
+                    $"超额工时已全部用于补齐欠工时（至{cutoffLabel}，仅预览，不改记录）。";
+            }
+            else
+            {
+                SpreadExcessHint =
+                    $"截止{cutoffLabel}没有可抽出的超额或可补的欠工时，展示与实际一致。";
+            }
+        }
+        else
+        {
+            SpreadExcessHint = string.Empty;
+        }
+
+        DayCells.Clear();
+        foreach (var (date, inScope, calc) in dayEntries)
+        {
+            TimeSpan? displayHours = null;
+            if (spreadByDate is not null && spreadByDate.TryGetValue(date, out var spreadHours))
+            {
+                displayHours = spreadHours;
+            }
+
+            DayCells.Add(new CalendarDayCellViewModel(date, inScope, date == today, calc, displayHours)
+            {
+                IsSelected = date == SelectedDate
+            });
         }
 
         LoadSelectedDayEditor();
     }
+
+    partial void OnSpreadExcessHoursChanged(bool value) => Refresh();
 
     private void LoadSelectedDayEditor()
     {

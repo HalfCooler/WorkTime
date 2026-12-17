@@ -30,6 +30,19 @@
                     Command="{Binding SwitchToWeekViewCommand}" Content="周视图" />
           </Grid>
 
+          <CheckBox IsChecked="{Binding SpreadExcessHours}" Content="均摊（超额补齐欠工时）" />
+          <Border IsVisible="{Binding SpreadExcessHint, Converter={x:Static conv:StringNotEmptyConverter.Instance}}"
+                  Background="#EFF6FF"
+                  BorderBrush="#BFDBFE"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="10,6">
+            <TextBlock Text="{Binding SpreadExcessHint}"
+                       Foreground="#1D4ED8"
+                       FontSize="12"
+                       TextWrapping="Wrap" />
+          </Border>
+
           <Border IsVisible="{Binding IsCrossMonthWeekView}"
                   Background="#EFF6FF"
                   BorderBrush="#BFDBFE"
