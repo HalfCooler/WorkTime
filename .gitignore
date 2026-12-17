@@ -6,6 +6,11 @@
 # dotenv files
 .env
 
+# Local Avalonia / MSBuild secrets (license keys, etc.)
+Directory.Build.user.props
+*.license
+
+
 # User-specific files
 *.rsuser
 *.suo

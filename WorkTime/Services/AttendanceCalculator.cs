@@ -205,7 +205,7 @@ public sealed class AttendanceCalculator
         // 剔除与有效请假重叠的打卡时段，避免盘中请假重复计入纯打卡时长
         var workedIntervals = IntervalMath.Subtract(rawWorkedIntervals, creditedLeaveIntervals);
 
-        // v2 规则：早上迟到宽限期（默认 09:05:59 及之前打卡不计迟到，且延迟部分免计欠工时）
+        // v2 规则：早上迟到宽限期（默认 09:01:59 及之前打卡不计迟到，且延迟部分免计欠工时）
         var graceIntervals = new List<TimeInterval>();
         if (hasValidPunchPair &&
             firstPunch!.Value > rules.CoreStart &&

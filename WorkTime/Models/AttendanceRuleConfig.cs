@@ -21,10 +21,10 @@ public sealed class AttendanceRuleConfig
     public TimeSpan CoreEnd { get; set; } = new(17, 30, 0);
 
     /// <summary>
-    /// 早上迟到宽限时长（默认 00:05:59，即 09:05:59 及之前打卡不计迟到且免计欠工时；
+    /// 早上迟到宽限时长（默认 00:01:59，即 09:01:59 及之前打卡不计迟到且免计欠工时；
     /// 超过宽限则宽限失效，从 CoreStart 起算迟到异常）。
     /// </summary>
-    public TimeSpan LateGraceDuration { get; set; } = new(0, 5, 59);
+    public TimeSpan LateGraceDuration { get; set; } = new(0, 1, 59);
 
     /// <summary>休息时段列表（永远不计入有效工时，默认 12:00-13:30 与 17:30-18:00）。</summary>
     public List<TimeInterval> RestIntervals { get; set; } =

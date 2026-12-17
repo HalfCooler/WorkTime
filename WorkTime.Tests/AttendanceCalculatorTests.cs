@@ -334,7 +334,7 @@ public class AttendanceCalculatorTests
         var record = new DailyAttendance
         {
             WorkDate = date,
-            FirstPunch = new TimeSpan(9, 6, 0),
+            FirstPunch = new TimeSpan(9, 2, 0),
             LastPunch = new TimeSpan(17, 29, 59)
         };
 
@@ -342,7 +342,7 @@ public class AttendanceCalculatorTests
 
         Assert.True(result.Anomalies.HasFlag(AnomalyFlags.Late));
         Assert.True(result.Anomalies.HasFlag(AnomalyFlags.EarlyLeave));
-        Assert.Equal(new TimeSpan(0, 6, 1), result.AnomalyDuration); // 09:00:00-09:06:00 (6m) + 17:29:59-17:30:00 (1s)
+        Assert.Equal(new TimeSpan(0, 2, 1), result.AnomalyDuration); // 09:00:00-09:02:00 (2m) + 17:29:59-17:30:00 (1s)
         Assert.True(result.HasPendingAnomaly);
     }
 
@@ -692,10 +692,10 @@ public class AttendanceCalculatorTests
     }
 
     /// <summary>
-    /// v2 迟到宽限期：09:05:59 及之前打卡不计迟到异常，且延迟的 5 分 59 秒不计入欠工时（仅欠 08:00-09:00 弹性 1h）。
+    /// v2 迟到宽限期：09:01:59 及之前打卡不计迟到异常，且延迟的 1 分 59 秒不计入欠工时（仅欠 08:00-09:00 弹性 1h）。
     /// </summary>
     [Fact]
-    public void LateGracePeriod_UpTo090559_IsNotLateAndWaivesGraceMinutes()
+    public void LateGracePeriod_UpTo090159_IsNotLateAndWaivesGraceMinutes()
     {
         var calc = CreateCalculator();
         var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
@@ -704,7 +704,7 @@ public class AttendanceCalculatorTests
         var record = new DailyAttendance
         {
             WorkDate = date,
-            FirstPunch = new TimeSpan(9, 5, 59),
+            FirstPunch = new TimeSpan(9, 1, 59),
             LastPunch = new TimeSpan(17, 30, 0)
         };
 
@@ -717,9 +717,9 @@ public class AttendanceCalculatorTests
         Assert.Equal(0m, result.AnomalySalaryDeductionDays);
         Assert.Equal(1.0m, result.BaseSalaryAttendanceDays);
 
-        // 下班推算：09:05:59 打卡免扣宽限 5m59s，补齐 1h 欠工时只需到 19:00:00
+        // 下班推算：09:01:59 打卡免扣宽限 1m59s，补齐 1h 欠工时只需到 19:00:00
         var rec = calc.RecommendDeparture(
-            new DailyAttendance { WorkDate = date, FirstPunch = new TimeSpan(9, 5, 59) },
+            new DailyAttendance { WorkDate = date, FirstPunch = new TimeSpan(9, 1, 59) },
             TimeSpan.Zero,
             profile.RuleConfig);
         Assert.Equal(TimeSpan.Zero, rec.TodayLateAnomalyDuration);
@@ -728,10 +728,10 @@ public class AttendanceCalculatorTests
     }
 
     /// <summary>
-    /// v2 迟到宽限失效：09:06:00 及之后打卡，宽限失效，从 09:00:00 开始计考勤异常。
+    /// v2 迟到宽限失效：09:02:00 及之后打卡，宽限失效，从 09:00:00 开始计考勤异常。
     /// </summary>
     [Fact]
-    public void LateGracePeriod_At090600_ExpiresAndCountsAnomalyFrom0900()
+    public void LateGracePeriod_At090200_ExpiresAndCountsAnomalyFrom0900()
     {
         var calc = CreateCalculator();
         var profile = new InternProfile { HireDate = new DateOnly(2026, 11, 1) };
@@ -740,17 +740,17 @@ public class AttendanceCalculatorTests
         var record = new DailyAttendance
         {
             WorkDate = date,
-            FirstPunch = new TimeSpan(9, 6, 0),
+            FirstPunch = new TimeSpan(9, 2, 0),
             LastPunch = new TimeSpan(17, 30, 0)
         };
 
         var result = calc.CalculateDay(profile, date, record, referenceToday: new DateOnly(2026, 11, 6));
 
         Assert.Equal(AnomalyFlags.Late, result.Anomalies);
-        Assert.Equal(TimeSpan.FromMinutes(6), result.AnomalyDuration); // 从 09:00:00 起算 6 分钟
+        Assert.Equal(TimeSpan.FromMinutes(2), result.AnomalyDuration); // 从 09:00:00 起算 2 分钟
         Assert.Equal(TimeSpan.FromHours(-1), result.NetDelta);         // 仅 08:00-09:00 欠 1h
-        Assert.Equal(360m / 28800m, result.AnomalySalaryDeductionDays);
-        Assert.Equal(1.0m - 360m / 28800m, result.BaseSalaryAttendanceDays);
+        Assert.Equal(120m / 28800m, result.AnomalySalaryDeductionDays);
+        Assert.Equal(1.0m - 120m / 28800m, result.BaseSalaryAttendanceDays);
     }
 
     /// <summary>

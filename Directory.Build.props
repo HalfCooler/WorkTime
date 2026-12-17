@@ -1,0 +1,7 @@
+<Project>
+  <!-- Avalonia Hot Reload license (do not commit keys). Prefer user env AVALONIA_LICENSE_KEY, or Directory.Build.user.props. -->
+  <Import Project="Directory.Build.user.props" Condition="Exists('Directory.Build.user.props')" />
+  <PropertyGroup>
+    <AvaloniaUILicenseKey Condition="'$(AvaloniaUILicenseKey)' == ''">$(AVALONIA_LICENSE_KEY)</AvaloniaUILicenseKey>
+  </PropertyGroup>
+</Project>

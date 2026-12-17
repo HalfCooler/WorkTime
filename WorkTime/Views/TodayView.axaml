@@ -156,7 +156,7 @@
       <!-- 截至昨日盈亏与本月均摊快览 -->
       <Border Classes="card">
         <StackPanel Spacing="8">
-          <TextBlock Text="本月工时进度（当天先不算）" Classes="card-title" />
+          <TextBlock Text="本月工时进度" Classes="card-title" />
           <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
             <StackPanel Grid.Column="0" Spacing="2">
               <TextBlock Text="{Binding OwedBeforeTodayLabel}" Classes="muted" />

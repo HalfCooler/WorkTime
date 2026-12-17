@@ -9,6 +9,11 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(AvaloniaUILicenseKey)' != ''">
+    <!-- Helps .axaml updates when the VS Hot Reload agent is slow; C# still needs F5 / Apply Changes. -->
+    <AvaloniaHotReloadEnableFileWatcher>true</AvaloniaHotReloadEnableFileWatcher>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="AvaloniaUI.DiagnosticsSupport" Version="2.2.3">
@@ -17,7 +22,20 @@
     </PackageReference>
   </ItemGroup>
 
+  <!-- Requires AVALONIA_LICENSE_KEY (or AvaloniaUILicenseKey) covering Hot Reload. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(AvaloniaUILicenseKey)' != ''">
+    <PackageReference Include="AvaloniaUI.DiagnosticsSupport.HotReload" Version="1.0.1" />
+    <PackageReference Include="Avalonia.Markup.Xaml.Loader" Version="12.2.1" />
+    <AvaloniaUILicenseKey Include="$(AvaloniaUILicenseKey)" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\WorkTime\WorkTime.csproj" />
   </ItemGroup>
+
+  <Target Name="WarnMissingAvaloniaHotReloadLicense"
+          BeforeTargets="Build"
+          Condition="'$(Configuration)' == 'Debug' And '$(AvaloniaUILicenseKey)' == ''">
+    <Warning Text="Avalonia XAML Hot Reload is not active: set user env var AVALONIA_LICENSE_KEY (Avalonia Portal free trial/Pro), then restart Visual Studio and rebuild." />
+  </Target>
 </Project>

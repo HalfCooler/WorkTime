@@ -1,0 +1,9 @@
+<!--
+  Copy to Directory.Build.user.props (gitignored) if you prefer a file over the AVALONIA_LICENSE_KEY env var.
+  Get a key from https://avaloniaui.net/ (portal free trial / Pro) that includes Hot Reload.
+-->
+<Project>
+  <PropertyGroup>
+    <AvaloniaUILicenseKey>avln_on_key:v1:PASTE_YOUR_KEY_HERE</AvaloniaUILicenseKey>
+  </PropertyGroup>
+</Project>
