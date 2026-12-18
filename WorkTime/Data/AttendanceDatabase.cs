@@ -65,6 +65,7 @@ public sealed class AttendanceDatabase
             CREATE TABLE IF NOT EXISTS intern_profile (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 hire_date TEXT NOT NULL,
+                pay_start_date TEXT NULL,
                 leave_date TEXT NULL,
                 monthly_allowance TEXT NOT NULL,
                 housing_subsidy TEXT NOT NULL,
@@ -124,6 +125,17 @@ public sealed class AttendanceDatabase
             using var v3Cmd = conn.CreateCommand();
             v3Cmd.CommandText = "PRAGMA user_version = 3;";
             v3Cmd.ExecuteNonQuery();
+            userVersion = 3;
+        }
+
+        // Schema v4 迁移：为 intern_profile 增加起薪日 pay_start_date 列
+        if (userVersion < 4)
+        {
+            EnsureColumnExists(conn, "intern_profile", "pay_start_date", "TEXT NULL");
+
+            using var v4Cmd = conn.CreateCommand();
+            v4Cmd.CommandText = "PRAGMA user_version = 4;";
+            v4Cmd.ExecuteNonQuery();
         }
     }
 
@@ -170,7 +182,7 @@ public sealed class AttendanceDatabase
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT hire_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json FROM intern_profile WHERE id = 1;";
+        cmd.CommandText = "SELECT hire_date, pay_start_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json FROM intern_profile WHERE id = 1;";
         using var reader = cmd.ExecuteReader();
         if (reader.Read())
         {
@@ -178,12 +190,15 @@ public sealed class AttendanceDatabase
             {
                 Id = 1,
                 HireDate = DateOnly.ParseExact(reader.GetString(0), "yyyy-MM-dd", CultureInfo.InvariantCulture),
-                LeaveDate = reader.IsDBNull(1)
+                PayStartDate = reader.IsDBNull(1)
                     ? null
                     : DateOnly.ParseExact(reader.GetString(1), "yyyy-MM-dd", CultureInfo.InvariantCulture),
-                MonthlyAllowance = decimal.Parse(reader.GetString(2), CultureInfo.InvariantCulture),
-                HousingSubsidy = decimal.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
-                RuleConfig = DeserializeRuleConfig(reader.IsDBNull(4) ? null : reader.GetString(4))
+                LeaveDate = reader.IsDBNull(2)
+                    ? null
+                    : DateOnly.ParseExact(reader.GetString(2), "yyyy-MM-dd", CultureInfo.InvariantCulture),
+                MonthlyAllowance = decimal.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
+                HousingSubsidy = decimal.Parse(reader.GetString(4), CultureInfo.InvariantCulture),
+                RuleConfig = DeserializeRuleConfig(reader.IsDBNull(5) ? null : reader.GetString(5))
             };
         }
 
@@ -191,6 +206,7 @@ public sealed class AttendanceDatabase
         {
             Id = 1,
             HireDate = DateOnly.FromDateTime(DateTime.Today),
+            PayStartDate = null,
             LeaveDate = null,
             MonthlyAllowance = 9000m,
             HousingSubsidy = 0m,
@@ -205,16 +221,21 @@ public sealed class AttendanceDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO intern_profile (id, hire_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json)
-            VALUES (1, $hireDate, $leaveDate, $allowance, $subsidy, $ruleJson)
+            INSERT INTO intern_profile (id, hire_date, pay_start_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json)
+            VALUES (1, $hireDate, $payStartDate, $leaveDate, $allowance, $subsidy, $ruleJson)
             ON CONFLICT(id) DO UPDATE SET
                 hire_date = excluded.hire_date,
+                pay_start_date = excluded.pay_start_date,
                 leave_date = excluded.leave_date,
                 monthly_allowance = excluded.monthly_allowance,
                 housing_subsidy = excluded.housing_subsidy,
                 rule_config_json = excluded.rule_config_json;
             """;
         cmd.Parameters.AddWithValue("$hireDate", profile.HireDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$payStartDate",
+            profile.PayStartDate.HasValue
+                ? profile.PayStartDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : DBNull.Value);
         cmd.Parameters.AddWithValue("$leaveDate",
             profile.LeaveDate.HasValue
                 ? profile.LeaveDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
@@ -442,16 +463,21 @@ public sealed class AttendanceDatabase
         {
             profCmd.Transaction = tx;
             profCmd.CommandText = """
-                INSERT INTO intern_profile (id, hire_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json)
-                VALUES (1, $hireDate, $leaveDate, $allowance, $subsidy, $ruleJson)
+                INSERT INTO intern_profile (id, hire_date, pay_start_date, leave_date, monthly_allowance, housing_subsidy, rule_config_json)
+                VALUES (1, $hireDate, $payStartDate, $leaveDate, $allowance, $subsidy, $ruleJson)
                 ON CONFLICT(id) DO UPDATE SET
                     hire_date = excluded.hire_date,
+                    pay_start_date = excluded.pay_start_date,
                     leave_date = excluded.leave_date,
                     monthly_allowance = excluded.monthly_allowance,
                     housing_subsidy = excluded.housing_subsidy,
                     rule_config_json = excluded.rule_config_json;
                 """;
             profCmd.Parameters.AddWithValue("$hireDate", profile.HireDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            profCmd.Parameters.AddWithValue("$payStartDate",
+                profile.PayStartDate.HasValue
+                    ? profile.PayStartDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                    : DBNull.Value);
             profCmd.Parameters.AddWithValue("$leaveDate",
                 profile.LeaveDate.HasValue
                     ? profile.LeaveDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)

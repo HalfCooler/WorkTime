@@ -21,6 +21,7 @@ public class PersistenceTests
             db1.SaveProfile(new InternProfile
             {
                 HireDate = new DateOnly(2026, 10, 15),
+                PayStartDate = new DateOnly(2026, 10, 16),
                 LeaveDate = new DateOnly(2027, 1, 15),
                 MonthlyAllowance = 9000m,
                 HousingSubsidy = 1200m,
@@ -80,6 +81,7 @@ public class PersistenceTests
 
             var loadedProfile = db2.GetProfile();
             Assert.Equal(new DateOnly(2026, 10, 15), loadedProfile.HireDate);
+            Assert.Equal(new DateOnly(2026, 10, 16), loadedProfile.PayStartDate);
             Assert.Equal(new DateOnly(2027, 1, 15), loadedProfile.LeaveDate);
             Assert.Equal(9000m, loadedProfile.MonthlyAllowance);
             Assert.Equal(1200m, loadedProfile.HousingSubsidy);

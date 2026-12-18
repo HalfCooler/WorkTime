@@ -12,10 +12,16 @@
         <StackPanel Spacing="10">
           <TextBlock Text="实习生个人档案" Classes="card-title" />
 
-          <StackPanel Spacing="4">
-            <TextBlock Text="入职日期（YYYY-MM-DD，入职首日免打卡且不计津贴）" Classes="muted" />
-            <TextBox Text="{Binding HireDateInput}" PlaceholderText="2026-10-15" />
-          </StackPanel>
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <StackPanel Grid.Column="0" Spacing="4">
+              <TextBlock Text="入职日期（当天按外出公干）" Classes="muted" />
+              <TextBox Text="{Binding HireDateInput}" PlaceholderText="2026-11-10" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="4">
+              <TextBlock Text="起薪日期（留空同入职日）" Classes="muted" />
+              <TextBox Text="{Binding PayStartDateInput}" PlaceholderText="同入职日期" />
+            </StackPanel>
+          </Grid>
 
           <CheckBox IsChecked="{Binding HasLeaveDate}" Content="设置离职日期（可选）" />
           <StackPanel Spacing="4" IsVisible="{Binding HasLeaveDate}">

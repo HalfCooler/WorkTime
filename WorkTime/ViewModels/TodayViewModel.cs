@@ -260,8 +260,13 @@ public partial class TodayViewModel : ViewModelBase
         }
         else if (calc.IsOnboardingDay)
         {
-            DayKindBadge = "入职首日（免打卡不计薪）";
-            DayKindBadgeColor = "#0EA5E9";
+            DayKindBadge = calc.IsBeforePayStart ? "入职首日（外出公干 · 不计薪）" : "入职首日（外出公干）";
+            DayKindBadgeColor = calc.IsBeforePayStart ? "#64748B" : "#0EA5E9";
+        }
+        else if (calc.IsBeforePayStart)
+        {
+            DayKindBadge = calc.DayKind == DayKind.Weekend ? "双休日（起薪前）" : "起薪前（不计薪）";
+            DayKindBadgeColor = "#64748B";
         }
         else if (calc.DayKind == DayKind.StatutoryHoliday)
         {

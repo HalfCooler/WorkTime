@@ -6,7 +6,7 @@ namespace WorkTime.Services;
 
 public sealed class WorkTimeBackupDto
 {
-    public int SchemaVersion { get; set; } = 3;
+    public int SchemaVersion { get; set; } = 4;
     public DateTimeOffset ExportedAt { get; set; } = DateTimeOffset.Now;
     public InternProfile Profile { get; set; } = new();
     public List<DailyAttendance> Records { get; set; } = [];
@@ -28,7 +28,7 @@ public static class DataExportService
     {
         var dto = new WorkTimeBackupDto
         {
-            SchemaVersion = 3,
+            SchemaVersion = 4,
             ExportedAt = DateTimeOffset.Now,
             Profile = database.GetProfile(),
             Records = database.GetAllAttendance(),

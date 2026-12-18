@@ -13,22 +13,26 @@ public sealed class DailyCalculationResult
     public bool IsAfterLeave { get; init; }
     public bool IsActive => !IsBeforeHire && !IsAfterLeave;
     public bool IsOnboardingDay { get; init; }
+
+    /// <summary>是否处于“入职之后、起薪日之前”的不计薪区间。</summary>
+    public bool IsBeforePayStart { get; init; }
+
     public bool IsFullDayLeave { get; init; }
 
     public TimeSpan? FirstPunch { get; init; }
     public TimeSpan? LastPunch { get; init; }
     public IReadOnlyList<LeaveSegment> LeaveSegments { get; init; } = [];
 
-    /// <summary>该日应出勤工时（在职应打卡工作日为 8h，入职首日与非工作日为 0）。</summary>
+    /// <summary>该日应出勤工时（在职工作日与入职首日工作日为 8h，非工作日为 0）。</summary>
     public TimeSpan RequiredWorkTime { get; init; }
 
-    /// <summary>纯打卡有效工时（扣除午休/晚休及与请假重叠时段，精确到秒）。</summary>
+    /// <summary>纯打卡有效工时（含外出公干，扣除午休/晚休及与请假重叠时段，精确到秒）。</summary>
     public TimeSpan PunchedWorkTime { get; init; }
 
     /// <summary>请假覆盖基准 8h 的有效时长（全天请假为 8h）。</summary>
     public TimeSpan LeaveCreditedTime { get; init; }
 
-    /// <summary>该日计入工时（Duration(W ∪ L)；全天请假为 8h，入职首日为 0）。</summary>
+    /// <summary>该日计入工时（Duration(W ∪ L)；全天请假与入职首日外出公干为 8h）。</summary>
     public TimeSpan CreditedWorkTime { get; init; }
 
     /// <summary>
@@ -108,6 +112,12 @@ public sealed class PeriodSummary
 
     /// <summary>在职期间应打卡工作日数（不含入职首日）。</summary>
     public int ActiveWorkdays { get; init; }
+
+    /// <summary>在职期间处于起薪日及之后的应打卡工作日数（不含入职首日）。</summary>
+    public int PaidActiveWorkdays { get; init; }
+
+    /// <summary>在职期间入职首日计薪天数（入职首日为计薪日且不早于起薪日时为 1）。</summary>
+    public int ActiveOnboardingPayDays { get; init; }
 
     /// <summary>在职期间的法定节假日数（自动计入实际出勤天数）。</summary>
     public int ActiveStatutoryHolidays { get; init; }

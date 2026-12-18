@@ -34,6 +34,7 @@ public sealed class AttendanceCalculator
         var isBeforeHire = date < profile.HireDate;
         var isAfterLeave = profile.LeaveDate.HasValue && date > profile.LeaveDate.Value;
         var isOnboardingDay = date == profile.HireDate && !isAfterLeave;
+        var isBeforePayStart = !isBeforeHire && !isAfterLeave && date < profile.EffectivePayStartDate;
 
         // 入职前或离职后：不计工时、不计实际出勤天数
         if (isBeforeHire || isAfterLeave)
@@ -59,26 +60,31 @@ public sealed class AttendanceCalculator
             };
         }
 
-        // 入职首日：免打卡，不计工时，不计津贴（不算实际出勤天数）
+        // 入职首日：公司统一维护当天工时为“外出公干”（工作日计满勤 8h、免打卡、不欠工时）；
+        // 若当日在起薪日及之后且属于计薪日（工作日或法定节假日），计入 1.0 实际出勤天数；起薪日前不计薪。
         if (isOnboardingDay)
         {
+            var isWorkday = dayKind == DayKind.Workday;
+            var isPayDay = dayKind is DayKind.Workday or DayKind.StatutoryHoliday;
+            var onboardingHours = isWorkday ? standardDailyHours : TimeSpan.Zero;
             return new DailyCalculationResult
             {
                 Date = date,
                 DayKind = dayKind,
                 HolidayName = string.IsNullOrWhiteSpace(holidayName) || holidayName == "工作日" ? "入职首日" : holidayName,
                 IsOnboardingDay = true,
+                IsBeforePayStart = isBeforePayStart,
                 FirstPunch = record?.FirstPunch,
                 LastPunch = record?.LastPunch,
                 LeaveSegments = record?.LeaveSegments ?? [],
-                RequiredWorkTime = TimeSpan.Zero,
-                PunchedWorkTime = TimeSpan.Zero,
+                RequiredWorkTime = onboardingHours,
+                PunchedWorkTime = onboardingHours,
                 LeaveCreditedTime = TimeSpan.Zero,
-                CreditedWorkTime = TimeSpan.Zero,
+                CreditedWorkTime = onboardingHours,
                 Anomalies = AnomalyFlags.None,
                 AnomalyResolved = true,
                 LeaveSalaryDeductionDays = 0m,
-                BaseSalaryAttendanceDays = 0m
+                BaseSalaryAttendanceDays = (!isBeforePayStart && isPayDay) ? 1.0m : 0m
             };
         }
 
@@ -90,6 +96,7 @@ public sealed class AttendanceCalculator
                 Date = date,
                 DayKind = dayKind,
                 HolidayName = holidayName,
+                IsBeforePayStart = isBeforePayStart,
                 FirstPunch = record?.FirstPunch,
                 LastPunch = record?.LastPunch,
                 LeaveSegments = record?.LeaveSegments ?? [],
@@ -104,7 +111,7 @@ public sealed class AttendanceCalculator
             };
         }
 
-        // 法定节假日（仅三倍工资法定日，在职期间）：不打卡、打卡不计工时、自动计入 1.0 实际出勤天数
+        // 法定节假日（仅三倍工资法定日，在职期间）：不打卡、打卡不计工时、起薪日及之后自动计入 1.0 实际出勤天数
         if (dayKind == DayKind.StatutoryHoliday)
         {
             return new DailyCalculationResult
@@ -112,6 +119,7 @@ public sealed class AttendanceCalculator
                 Date = date,
                 DayKind = dayKind,
                 HolidayName = holidayName,
+                IsBeforePayStart = isBeforePayStart,
                 FirstPunch = record?.FirstPunch,
                 LastPunch = record?.LastPunch,
                 LeaveSegments = record?.LeaveSegments ?? [],
@@ -122,7 +130,7 @@ public sealed class AttendanceCalculator
                 Anomalies = AnomalyFlags.None,
                 AnomalyResolved = record?.AnomalyResolved ?? false,
                 LeaveSalaryDeductionDays = 0m,
-                BaseSalaryAttendanceDays = 1.0m
+                BaseSalaryAttendanceDays = isBeforePayStart ? 0m : 1.0m
             };
         }
 
@@ -134,12 +142,13 @@ public sealed class AttendanceCalculator
 
         if (isFullDayLeave)
         {
-            // 全天请假：考勤工时计满勤（不欠工时），薪资不计出勤天数（扣 1.0 天）
+            // 全天请假：考勤工时计满勤（不欠工时），起薪日及之后薪资扣 1.0 天
             return new DailyCalculationResult
             {
                 Date = date,
                 DayKind = dayKind,
                 HolidayName = holidayName,
+                IsBeforePayStart = isBeforePayStart,
                 IsFullDayLeave = true,
                 FirstPunch = firstPunch,
                 LastPunch = lastPunch,
@@ -150,7 +159,7 @@ public sealed class AttendanceCalculator
                 CreditedWorkTime = standardDailyHours,
                 Anomalies = AnomalyFlags.None,
                 AnomalyResolved = record?.AnomalyResolved ?? false,
-                LeaveSalaryDeductionDays = 1.0m,
+                LeaveSalaryDeductionDays = isBeforePayStart ? 0m : 1.0m,
                 BaseSalaryAttendanceDays = 0m
             };
         }
@@ -166,6 +175,7 @@ public sealed class AttendanceCalculator
                 Date = date,
                 DayKind = dayKind,
                 HolidayName = holidayName,
+                IsBeforePayStart = isBeforePayStart,
                 FirstPunch = firstPunch,
                 LastPunch = lastPunch,
                 LeaveSegments = leaveSegments,
@@ -178,7 +188,7 @@ public sealed class AttendanceCalculator
                 AnomalyResolved = record?.AnomalyResolved ?? false,
                 LeaveSalaryDeductionDays = 0m,
                 AnomalySalaryDeductionDays = 0m,
-                BaseSalaryAttendanceDays = 1.0m
+                BaseSalaryAttendanceDays = isBeforePayStart ? 0m : 1.0m
             };
         }
 
@@ -239,15 +249,16 @@ public sealed class AttendanceCalculator
             isFinalized);
 
         var dailySeconds = standardDailyHours > TimeSpan.Zero ? (decimal)standardDailyHours.TotalSeconds : 28800m;
-        var leaveDeductionDays = (decimal)leaveCreditedTime.TotalSeconds / dailySeconds;
-        var anomalyDeductionDays = (decimal)anomalyDuration.TotalSeconds / dailySeconds;
-        var baseSalaryDays = Math.Max(0m, 1.0m - leaveDeductionDays - anomalyDeductionDays);
+        var leaveDeductionDays = isBeforePayStart ? 0m : (decimal)leaveCreditedTime.TotalSeconds / dailySeconds;
+        var anomalyDeductionDays = isBeforePayStart ? 0m : (decimal)anomalyDuration.TotalSeconds / dailySeconds;
+        var baseSalaryDays = isBeforePayStart ? 0m : Math.Max(0m, 1.0m - leaveDeductionDays - anomalyDeductionDays);
 
         return new DailyCalculationResult
         {
             Date = date,
             DayKind = dayKind,
             HolidayName = holidayName,
+            IsBeforePayStart = isBeforePayStart,
             FirstPunch = firstPunch,
             LastPunch = lastPunch,
             LeaveSegments = leaveSegments,
@@ -505,6 +516,8 @@ public sealed class AttendanceCalculator
         var days = new List<DailyCalculationResult>();
         var payDaysInRange = 0;
         var activeWorkdays = 0;
+        var paidActiveWorkdays = 0;
+        var activeOnboardingPayDays = 0;
         var activeStatutoryHolidays = 0;
 
         var targetSeconds = 0L;
@@ -533,15 +546,41 @@ public sealed class AttendanceCalculator
                 payDaysInRange++;
             }
 
-            if (!dayResult.IsActive || dayResult.IsOnboardingDay)
+            if (!dayResult.IsActive)
             {
+                continue;
+            }
+
+            if (dayResult.IsOnboardingDay)
+            {
+                if (dayResult.DayKind == DayKind.Workday)
+                {
+                    targetSeconds += (long)dayResult.RequiredWorkTime.TotalSeconds;
+                    if (d <= referenceToday)
+                    {
+                        creditedSoFarSeconds += (long)dayResult.CreditedWorkTime.TotalSeconds;
+                    }
+                    else
+                    {
+                        remainingFutureLeaveSeconds += (long)dayResult.CreditedWorkTime.TotalSeconds;
+                    }
+                }
+
+                if (dayResult.BaseSalaryAttendanceDays > 0m)
+                {
+                    activeOnboardingPayDays++;
+                    baseSalaryAttendanceDays += dayResult.BaseSalaryAttendanceDays;
+                }
                 continue;
             }
 
             if (dayResult.DayKind == DayKind.StatutoryHoliday)
             {
-                activeStatutoryHolidays++;
-                baseSalaryAttendanceDays += 1.0m;
+                if (!dayResult.IsBeforePayStart)
+                {
+                    activeStatutoryHolidays++;
+                    baseSalaryAttendanceDays += 1.0m;
+                }
                 continue;
             }
 
@@ -551,6 +590,10 @@ public sealed class AttendanceCalculator
             }
 
             activeWorkdays++;
+            if (!dayResult.IsBeforePayStart)
+            {
+                paidActiveWorkdays++;
+            }
             targetSeconds += (long)dayResult.RequiredWorkTime.TotalSeconds;
             leaveDeductionDays += dayResult.LeaveSalaryDeductionDays;
             anomalyDeductionDays += dayResult.AnomalySalaryDeductionDays;
@@ -619,7 +662,7 @@ public sealed class AttendanceCalculator
         // 薪资净欠工时扣减：仅当净盈亏为负时按 欠工时/基准日工时 扣减实际出勤天数（异常时段已独立扣减，不会被加班冲抵；加班封顶 100%）
         var deficitSecondsForSalary = netBalanceSoFarSeconds < 0 ? -netBalanceSoFarSeconds : 0L;
         var deficitDeductionDays = (decimal)deficitSecondsForSalary / dailySeconds;
-        var maxAttendanceDays = (decimal)(activeWorkdays + activeStatutoryHolidays);
+        var maxAttendanceDays = (decimal)(paidActiveWorkdays + activeOnboardingPayDays + activeStatutoryHolidays);
         var expectedAttendanceDays = Math.Min(maxAttendanceDays, Math.Max(0m, baseSalaryAttendanceDays - deficitDeductionDays));
 
         var effectivePayDays = overrideMonthPayDays ?? payDaysInRange;
@@ -638,6 +681,8 @@ public sealed class AttendanceCalculator
             Days = days,
             PayDays = effectivePayDays,
             ActiveWorkdays = activeWorkdays,
+            PaidActiveWorkdays = paidActiveWorkdays,
+            ActiveOnboardingPayDays = activeOnboardingPayDays,
             ActiveStatutoryHolidays = activeStatutoryHolidays,
             TargetWorkTime = TimeSpan.FromSeconds(targetSeconds),
             CreditedWorkTimeSoFar = TimeSpan.FromSeconds(creditedSoFarSeconds),

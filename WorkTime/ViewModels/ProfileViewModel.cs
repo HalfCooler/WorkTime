@@ -11,6 +11,7 @@ public partial class ProfileViewModel : ViewModelBase
     private readonly AppStateService _state;
 
     [ObservableProperty] private string _hireDateInput = string.Empty;
+    [ObservableProperty] private string _payStartDateInput = string.Empty;
     [ObservableProperty] private bool _hasLeaveDate;
     [ObservableProperty] private string _leaveDateInput = string.Empty;
     [ObservableProperty] private string _monthlyAllowanceInput = string.Empty;
@@ -38,6 +39,9 @@ public partial class ProfileViewModel : ViewModelBase
     {
         var p = _state.Profile;
         HireDateInput = p.HireDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        PayStartDateInput = p.PayStartDate.HasValue
+            ? p.PayStartDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : string.Empty;
         HasLeaveDate = p.LeaveDate.HasValue;
         LeaveDateInput = p.LeaveDate.HasValue
             ? p.LeaveDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
@@ -52,8 +56,26 @@ public partial class ProfileViewModel : ViewModelBase
     {
         if (!DateOnly.TryParseExact(HireDateInput.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var hireDate))
         {
-            ProfileStatusMessage = "入职日期格式无效，请使用 YYYY-MM-DD（如 2026-10-15）。";
+            ProfileStatusMessage = "入职日期格式无效，请使用 YYYY-MM-DD（如 2026-11-10）。";
             return;
+        }
+
+        DateOnly? payStartDate = null;
+        if (!string.IsNullOrWhiteSpace(PayStartDateInput))
+        {
+            if (!DateOnly.TryParseExact(PayStartDateInput.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedPayStart))
+            {
+                ProfileStatusMessage = "起薪日期格式无效，请使用 YYYY-MM-DD（留空则默认同入职日期）。";
+                return;
+            }
+
+            if (parsedPayStart < hireDate)
+            {
+                ProfileStatusMessage = "起薪日期不能早于入职日期。";
+                return;
+            }
+
+            payStartDate = parsedPayStart;
         }
 
         DateOnly? leaveDate = null;
@@ -68,6 +90,12 @@ public partial class ProfileViewModel : ViewModelBase
             if (parsedLeave < hireDate)
             {
                 ProfileStatusMessage = "离职日期不能早于入职日期。";
+                return;
+            }
+
+            if (payStartDate.HasValue && parsedLeave < payStartDate.Value)
+            {
+                ProfileStatusMessage = "离职日期不能早于起薪日期。";
                 return;
             }
 
@@ -86,16 +114,19 @@ public partial class ProfileViewModel : ViewModelBase
             return;
         }
 
+        var effectivePayStart = payStartDate ?? hireDate;
         _state.SaveProfile(new InternProfile
         {
             Id = 1,
             HireDate = hireDate,
+            PayStartDate = payStartDate,
             LeaveDate = leaveDate,
             MonthlyAllowance = allowance,
-            HousingSubsidy = subsidy
+            HousingSubsidy = subsidy,
+            RuleConfig = _state.Profile.RuleConfig
         });
 
-        ProfileStatusMessage = $"档案已保存（入职：{hireDate:yyyy-MM-dd}，月基数：¥ {allowance + subsidy:N2}）。";
+        ProfileStatusMessage = $"档案已保存（入职：{hireDate:yyyy-MM-dd}，起薪：{effectivePayStart:yyyy-MM-dd}，月基数：¥ {allowance + subsidy:N2}）。";
     }
 
     [RelayCommand]

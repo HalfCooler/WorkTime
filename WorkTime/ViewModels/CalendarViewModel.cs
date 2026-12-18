@@ -59,8 +59,29 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
         else if (calc.IsOnboardingDay)
         {
             ShortTag = "入职";
-            HoursText = "不计薪";
-            StatusColor = "#0EA5E9";
+            HoursText = calc.IsBeforePayStart
+                ? "不计薪"
+                : calc.DayKind == DayKind.Workday
+                    ? "公干"
+                    : calc.BaseSalaryAttendanceDays > 0m ? "带薪" : "休";
+            StatusColor = calc.IsBeforePayStart ? "#94A3B8" : "#0EA5E9";
+        }
+        else if (calc.IsBeforePayStart)
+        {
+            if (calc.DayKind == DayKind.Weekend)
+            {
+                ShortTag = isHolidayAdjustedRest ? "调休" : "休";
+                HoursText = string.Empty;
+                StatusColor = "#64748B";
+            }
+            else
+            {
+                ShortTag = calc.DayKind == DayKind.StatutoryHoliday
+                    ? "法定"
+                    : isMakeupWorkday ? "补班" : "班";
+                HoursText = "不计薪";
+                StatusColor = "#94A3B8";
+            }
         }
         else if (calc.DayKind == DayKind.StatutoryHoliday)
         {
@@ -274,7 +295,32 @@ public partial class CalendarViewModel : ViewModelBase
         SelectedDateHeader = $"{SelectedDate:yyyy年MM月dd日} {TodayViewModel.FormatChineseWeekDay(SelectedDate.DayOfWeek)} · {calc.HolidayName}";
         if (calc.IsOnboardingDay)
         {
-            SelectedDaySummaryText = "入职首日：免打卡，不计工时且不计实习津贴。";
+            if (calc.DayKind == DayKind.Workday)
+            {
+                SelectedDaySummaryText = calc.IsBeforePayStart
+                    ? $"入职首日：公司统一维护为外出公干（{TimeInterval.FormatDuration(calc.CreditedWorkTime)}），起薪日前不计薪。"
+                    : $"入职首日：公司统一维护为外出公干（{TimeInterval.FormatDuration(calc.CreditedWorkTime)}），正常计薪。";
+            }
+            else
+            {
+                SelectedDaySummaryText = calc.IsBeforePayStart
+                    ? "入职首日：起薪日前不计薪。"
+                    : calc.BaseSalaryAttendanceDays > 0m
+                        ? "入职首日：免打卡，法定节假日带薪。"
+                        : "入职首日：非工作日。";
+            }
+        }
+        else if (calc.IsBeforePayStart)
+        {
+            if (calc.DayKind == DayKind.Workday)
+            {
+                SelectedDaySummaryText =
+                    $"起薪日前（不计薪） | 打卡：{TimeInterval.FormatDuration(calc.PunchedWorkTime)} | 计入：{TimeInterval.FormatDuration(calc.CreditedWorkTime)} | 盈亏：{TimeInterval.FormatDuration(calc.NetDelta, showSign: true)}";
+            }
+            else
+            {
+                SelectedDaySummaryText = "入职后、起薪日前日期，不计薪。";
+            }
         }
         else if (calc.IsActive)
         {

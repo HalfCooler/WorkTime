@@ -7,8 +7,14 @@ public class InternProfile
 {
     public int Id { get; set; } = 1;
 
-    /// <summary>入职日期（入职首日免打卡，不计工时且不计津贴；入职前不计工时也不计法定节假日带薪）。</summary>
+    /// <summary>入职日期（入职当天由公司统一维护为全天外出公干，免打卡且不欠工时；入职前不计工时也不计法定节假日带薪）。</summary>
     public DateOnly HireDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+
+    /// <summary>起薪日期（可选；留空默认同入职日期。入职后、起薪日前不计薪，起薪日及之后正常计薪）。</summary>
+    public DateOnly? PayStartDate { get; set; }
+
+    /// <summary>生效的起薪日期（未单独设置时默认等于入职日期）。</summary>
+    public DateOnly EffectivePayStartDate => PayStartDate ?? HireDate;
 
     /// <summary>离职日期（可选；设置后离职日之后不再计入出勤和工时）。</summary>
     public DateOnly? LeaveDate { get; set; }

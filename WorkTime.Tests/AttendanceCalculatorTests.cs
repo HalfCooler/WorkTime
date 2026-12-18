@@ -9,83 +9,119 @@ public class AttendanceCalculatorTests
     private static AttendanceCalculator CreateCalculator() => new(new HolidayCalendarService());
 
     /// <summary>
-    /// 真实实习生津贴明细回归用例：
-    /// 2026年10月：法定节假日（三倍工资）仅 10/1、10/2、10/3 共 3 天（10/4-10/7 为双休日/调休休息日），
-    /// 正常工作日 17 天 + 10/10 调休补班 1 天 => 计薪日 = 3 + 17 + 1 = 21 天。
-    /// 10月15日入职（入职首日免打卡且不算津贴），应打卡 11 天；
-    /// 请假 2.5 天，实际上班 = 8.5 天；
-    /// 税前津贴 = 8.5 / 21 * 9000 = 3642.86；
-    /// 预扣个税 = (3642.86 - 800) * 20% = 568.57；
-    /// 实际到手 = 3074.29。
+    /// 真实实习生津贴明细回归用例（权威数据）：
+    /// 2026年11月：无国家法定节假日，周一至周五共 21 个工作日 => 计薪日 = 21 天。
+    /// 11月10日（周二）入职（入职首日免打卡但计薪，计 1 天实际出勤），11/11-11/30 应打卡 14 天全勤；
+    /// 实际出勤 = 1 + 14 = 15 天；
+    /// 税前津贴 = 15 / 21 * 9000 = 6428.57；
+    /// 预扣个税 = 6428.57 * 80% * 20% = 1028.57；
+    /// 实际到手 = 5400.00。
     /// </summary>
     [Fact]
-    public void October2026_JoinedOct15_With2Point5LeaveDays_MatchesExactPayslip3074Point29()
+    public void November2026_JoinedNov10_FullAttendance_MatchesExactPayslip5400()
     {
         var calc = CreateCalculator();
         var profile = new InternProfile
         {
-            HireDate = new DateOnly(2026, 10, 15),
+            HireDate = new DateOnly(2026, 11, 10),
             MonthlyAllowance = 9000m,
             HousingSubsidy = 0m
         };
 
-        var records = new Dictionary<DateOnly, DailyAttendance>
+        var records = new Dictionary<DateOnly, DailyAttendance>();
+        var calendar = new HolidayCalendarService();
+        // 11/10 为入职首日（免打卡计薪）；11/11 起至 11/30 全部工作日满勤打卡
+        for (var day = 11; day <= 30; day++)
         {
-            // 2 天全天请假
-            [new DateOnly(2026, 10, 19)] = new DailyAttendance { WorkDate = new DateOnly(2026, 10, 19), IsFullDayLeave = true },
-            [new DateOnly(2026, 10, 20)] = new DailyAttendance { WorkDate = new DateOnly(2026, 10, 20), IsFullDayLeave = true },
-            // 0.5 天请假（下午 13:30-17:30，上午 08:00-12:00 正常打卡）
-            [new DateOnly(2026, 10, 21)] = new DailyAttendance
+            var d = new DateOnly(2026, 11, day);
+            if (calendar.GetDayKind(d) == DayKind.Workday)
             {
-                WorkDate = new DateOnly(2026, 10, 21),
-                FirstPunch = TimeSpan.FromHours(8),
-                LastPunch = TimeSpan.FromHours(12),
-                AnomalyResolved = true,
-                LeaveSegments =
-                [
-                    new LeaveSegment
-                    {
-                        WorkDate = new DateOnly(2026, 10, 21),
-                        StartOffset = new TimeSpan(13, 30, 0),
-                        EndOffset = new TimeSpan(17, 30, 0)
-                    }
-                ]
+                records[d] = new DailyAttendance
+                {
+                    WorkDate = d,
+                    FirstPunch = TimeSpan.FromHours(8),
+                    LastPunch = new TimeSpan(17, 30, 0)
+                };
             }
-        };
-
-        // 其余 8 个应打卡工作日（除入职首日 10/15 与请假日外）均正常 8:00-17:30 满勤打卡
-        var workedDates = new[]
-        {
-            new DateOnly(2026, 10, 16),
-            new DateOnly(2026, 10, 22), new DateOnly(2026, 10, 23),
-            new DateOnly(2026, 10, 26), new DateOnly(2026, 10, 27), new DateOnly(2026, 10, 28),
-            new DateOnly(2026, 10, 29), new DateOnly(2026, 10, 30)
-        };
-        foreach (var d in workedDates)
-        {
-            records[d] = new DailyAttendance
-            {
-                WorkDate = d,
-                FirstPunch = TimeSpan.FromHours(8),
-                LastPunch = new TimeSpan(17, 30, 0)
-            };
         }
 
-        // 在 11 月复盘 10 月完整结算
-        var summary = calc.CalculateMonthSummary(profile, 2026, 10, records, referenceToday: new DateOnly(2026, 11, 1));
+        // 在 12 月复盘 11 月完整结算
+        var summary = calc.CalculateMonthSummary(profile, 2026, 11, records, referenceToday: new DateOnly(2026, 12, 17));
 
-        Assert.Equal(21, summary.PayDays);                  // 3 法定节假日 + 17 正常工作日 + 1 调休补班
-        Assert.Equal(0, summary.ActiveStatutoryHolidays);   // 入职前国庆法定节假日不享受带薪
-        Assert.Equal(11, summary.ActiveWorkdays);           // 应打卡 11 天（入职首日 10/15 不算津贴）
+        Assert.Equal(21, summary.PayDays);
+        Assert.Equal(0, summary.ActiveStatutoryHolidays);
+        Assert.Equal(14, summary.ActiveWorkdays);           // 11/11-11/30 应打卡 14 天
+        Assert.Equal(14, summary.PaidActiveWorkdays);
+        Assert.Equal(1, summary.ActiveOnboardingPayDays);   // 11/10 入职首日（外出公干）计薪 1 天
+        Assert.Equal(TimeSpan.FromHours(120), summary.TargetWorkTime);
+        Assert.Equal(TimeSpan.FromHours(120), summary.CreditedWorkTimeSoFar);
         Assert.Equal(TimeSpan.Zero, summary.NetBalanceSoFar);
-        Assert.Equal(2.5m, summary.LeaveDeductionDays);
+        Assert.Equal(0m, summary.LeaveDeductionDays);
         Assert.Equal(0m, summary.DeficitDeductionDays);
-        Assert.Equal(8.5m, summary.ExpectedAttendanceDays);
-        Assert.Equal(3642.86m, summary.ExpectedPreTaxPay);
-        Assert.Equal(568.57m, summary.EstimatedTax);
-        Assert.Equal(3074.29m, summary.EstimatedAfterTaxPay);
+        Assert.Equal(15m, summary.ExpectedAttendanceDays);
+        Assert.Equal(6428.57m, summary.ExpectedPreTaxPay);
+        Assert.Equal(1028.57m, summary.EstimatedTax);
+        Assert.Equal(5400.00m, summary.EstimatedAfterTaxPay);
         Assert.Equal(0, summary.PendingAnomalyCount);
         Assert.Null(summary.AverageDailyWorkTimeNeeded);
+    }
+
+    /// <summary>
+    /// 起薪日晚于入职日：入职之后、起薪之前均不计薪，起薪日算起及之后正常计薪；
+    /// 同时入职当天由公司统一维护为全天外出公干（8h 满勤、不欠工时）。
+    /// </summary>
+    [Fact]
+    public void PayStartDateAfterHireDate_DaysBeforePayStartAreUnpaid_AndOnboardingIsBusinessTrip8h()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 10),
+            PayStartDate = new DateOnly(2026, 11, 12), // 11/10(入职)与 11/11 不计薪，11/12 起算计薪
+            MonthlyAllowance = 9000m,
+            HousingSubsidy = 0m
+        };
+
+        var records = new Dictionary<DateOnly, DailyAttendance>();
+        var calendar = new HolidayCalendarService();
+        for (var day = 11; day <= 30; day++)
+        {
+            var d = new DateOnly(2026, 11, day);
+            if (calendar.GetDayKind(d) == DayKind.Workday)
+            {
+                records[d] = new DailyAttendance
+                {
+                    WorkDate = d,
+                    FirstPunch = TimeSpan.FromHours(8),
+                    LastPunch = new TimeSpan(17, 30, 0)
+                };
+            }
+        }
+
+        var onboardingDay = calc.CalculateDay(profile, new DateOnly(2026, 11, 10), null, new DateOnly(2026, 12, 1));
+        Assert.True(onboardingDay.IsOnboardingDay);
+        Assert.True(onboardingDay.IsBeforePayStart);
+        Assert.Equal(TimeSpan.FromHours(8), onboardingDay.RequiredWorkTime);
+        Assert.Equal(TimeSpan.FromHours(8), onboardingDay.PunchedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(8), onboardingDay.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, onboardingDay.NetDelta);
+        Assert.Equal(0m, onboardingDay.BaseSalaryAttendanceDays);
+
+        var nov11 = calc.CalculateDay(profile, new DateOnly(2026, 11, 11), records[new DateOnly(2026, 11, 11)], new DateOnly(2026, 12, 1));
+        Assert.True(nov11.IsBeforePayStart);
+        Assert.Equal(0m, nov11.BaseSalaryAttendanceDays);
+
+        var nov12 = calc.CalculateDay(profile, new DateOnly(2026, 11, 12), records[new DateOnly(2026, 11, 12)], new DateOnly(2026, 12, 1));
+        Assert.False(nov12.IsBeforePayStart);
+        Assert.Equal(1.0m, nov12.BaseSalaryAttendanceDays);
+
+        var summary = calc.CalculateMonthSummary(profile, 2026, 11, records, referenceToday: new DateOnly(2026, 12, 1));
+        Assert.Equal(21, summary.PayDays);
+        Assert.Equal(14, summary.ActiveWorkdays);          // 11/11-11/30 共 14 天应打卡
+        Assert.Equal(13, summary.PaidActiveWorkdays);      // 11/12-11/30 共 13 天计薪
+        Assert.Equal(0, summary.ActiveOnboardingPayDays);  // 11/10 在起薪日前，不计薪
+        Assert.Equal(13m, summary.ExpectedAttendanceDays);
+        Assert.Equal(Math.Round(9000m * 13m / 21m, 2, MidpointRounding.AwayFromZero), summary.ExpectedPreTaxPay);
     }
 
     [Fact]
@@ -238,14 +274,15 @@ public class AttendanceCalculatorTests
         var summary = calc.CalculateMonthSummary(profile, 2026, 11, records, referenceToday: new DateOnly(2026, 11, 30));
 
         Assert.Equal(21, summary.PayDays);
-        Assert.Equal(2, summary.ActiveWorkdays);             // 11/2 入职首日不计入应打卡日，仅 11/3 和 11/4
+        Assert.Equal(2, summary.ActiveWorkdays);             // 11/2 入职首日免打卡，应打卡日为 11/3 和 11/4
+        Assert.Equal(1, summary.ActiveOnboardingPayDays);    // 11/2 入职首日计薪 1 天
         Assert.Equal(TimeSpan.Zero, summary.NetBalanceSoFar);
         Assert.Equal(0m, summary.DeficitDeductionDays);
         Assert.Equal(0.25m, summary.LeaveDeductionDays);
-        Assert.Equal(1.75m, summary.ExpectedAttendanceDays); // 0.75 + 1 = 1.75
-        Assert.Equal(700.00m, summary.ExpectedPreTaxPay);    // 400 * 1.75 = 700
-        Assert.Equal(0m, summary.EstimatedTax);              // <= 800 起征点免税
-        Assert.Equal(700.00m, summary.EstimatedAfterTaxPay);
+        Assert.Equal(2.75m, summary.ExpectedAttendanceDays); // 1(入职首日) + 0.75 + 1 = 2.75
+        Assert.Equal(1100.00m, summary.ExpectedPreTaxPay);   // 400 * 2.75 = 1100
+        Assert.Equal(60.00m, summary.EstimatedTax);          // (1100 - 800) * 20% = 60
+        Assert.Equal(1040.00m, summary.EstimatedAfterTaxPay);
     }
 
     [Fact]
@@ -417,9 +454,10 @@ public class AttendanceCalculatorTests
     [Theory]
     [InlineData(0, 0)]
     [InlineData(800, 0)]
-    [InlineData(3642.86, 568.57)]
+    [InlineData(3000, 440)]
     [InlineData(4000, 640)]
     [InlineData(4001, 640.16)]
+    [InlineData(6428.57, 1028.57)]
     [InlineData(9000, 1440)]
     [InlineData(30000, 5200)]
     public void LaborRemunerationTax_AllBrackets_CalculateAccurately(decimal preTax, decimal expectedTax)
@@ -487,7 +525,7 @@ public class AttendanceCalculatorTests
         Assert.Equal(TimeSpan.FromHours(3), summary.NetBalanceSoFar); // -1h + 4h = +3h
         Assert.Equal(0m, summary.DeficitDeductionDays);
         Assert.Equal(0.375m, summary.AnomalyDeductionDays);
-        Assert.Equal(1.625m, summary.ExpectedAttendanceDays); // 2 - 0.375
+        Assert.Equal(2.625m, summary.ExpectedAttendanceDays); // 1(入职首日) + 2 - 0.375
     }
 
     /// <summary>
@@ -530,7 +568,7 @@ public class AttendanceCalculatorTests
         Assert.Equal(TimeSpan.FromHours(16), summary.RemainingWorkTimeToFullAttendance);
         Assert.Equal(TimeSpan.FromHours(8), summary.AverageDailyWorkTimeNeeded);
         Assert.Equal(1.0m, summary.AnomalyDeductionDays);
-        Assert.Equal(2.0m, summary.ExpectedAttendanceDays); // 3 应打卡日 - 1 旷工异常日
+        Assert.Equal(3.0m, summary.ExpectedAttendanceDays); // 1(入职首日) + 3 应打卡日 - 1 旷工异常日
     }
 
     /// <summary>
@@ -634,9 +672,10 @@ public class AttendanceCalculatorTests
             referenceToday: new DateOnly(2026, 11, 3),
             includeTodayInStats: false);
 
-        Assert.Equal(TimeSpan.Zero, summary.CreditedWorkTimeSoFar); // 未来请假不提前计入已累计工时
+        // 11/2 入职首日由公司统一维护 8h 外出公干；未来请假不提前计入已累计工时
+        Assert.Equal(TimeSpan.FromHours(8), summary.CreditedWorkTimeSoFar);
         Assert.Equal(2, summary.RemainingWorkdaysCount);            // 仅 11/3、11/4 需打卡
-        Assert.Equal(TimeSpan.FromHours(17), summary.RemainingWorkTimeToFullAttendance); // 32h - 8h - 7h = 17h
+        Assert.Equal(TimeSpan.FromHours(17), summary.RemainingWorkTimeToFullAttendance); // 40h - 8h(入职公干) - 8h - 7h = 17h
         Assert.Equal(new TimeSpan(8, 30, 0), summary.AverageDailyWorkTimeNeeded);        // 17h / 2 = 8.5h
     }
 
@@ -856,7 +895,7 @@ public class AttendanceCalculatorTests
             new Dictionary<DateOnly, DailyAttendance> { [today] = inProgressRecord },
             referenceToday: today,
             includeTodayInStats: false);
-        Assert.Equal(TimeSpan.Zero, pendingSummary.CreditedWorkTimeSoFar);
+        Assert.Equal(TimeSpan.FromHours(8), pendingSummary.CreditedWorkTimeSoFar); // 仅含 11/2 入职首日 8h 外出公干
         Assert.Equal(TimeSpan.Zero, pendingSummary.AnomalyDurationSoFar);
         Assert.Equal(0m, pendingSummary.AnomalyDeductionDays);
         Assert.Equal(2, pendingSummary.RemainingWorkdaysCount);
@@ -876,7 +915,7 @@ public class AttendanceCalculatorTests
             new Dictionary<DateOnly, DailyAttendance> { [today] = finishedRecord },
             referenceToday: today,
             includeTodayInStats: false);
-        Assert.Equal(new TimeSpan(6, 30, 0), finishedSummary.CreditedWorkTimeSoFar);
+        Assert.Equal(new TimeSpan(14, 30, 0), finishedSummary.CreditedWorkTimeSoFar); // 11/2 入职公干 8h + 11/3 实打 6.5h
         Assert.Equal(TimeSpan.FromMinutes(30), finishedSummary.AnomalyDurationSoFar);
         Assert.Equal(TimeSpan.FromHours(-1), finishedSummary.NetBalanceSoFar);
         Assert.Equal(1, finishedSummary.RemainingWorkdaysCount); // 仅剩 11/4
