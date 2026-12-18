@@ -121,7 +121,7 @@
             </StackPanel>
           </Border>
 
-          <CheckBox IsChecked="{Binding EditIsFullDayLeave}" Content="全天请假（计满勤工时，薪资扣 1 天）" />
+          <CheckBox IsChecked="{Binding EditIsFullDayLeave}" Content="全天请假（计 8h，扣减当日应出勤上限）" />
 
           <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
             <StackPanel Grid.Column="0" Spacing="4">

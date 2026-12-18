@@ -123,4 +123,29 @@ public class AttendanceRedistributionTests
         Assert.Equal(TimeSpan.FromHours(8), result.DisplayCreditedWorkTime[new DateOnly(2026, 12, 2)]);
         Assert.Equal(TimeSpan.FromHours(2), result.RemainingExcess);
     }
+
+    [Fact]
+    public void FillDeficits_LeaveReducedRequiredHours_UsesPerDayRequiredAsBaseline()
+    {
+        // 12/1 全天请假（Required=0, Credited=0）：不补也不抽
+        // 12/2 仅请核心 7h 未请弹性 1h（Required=1h, Credited=0）：可被补 1h
+        // 12/3 请假 2h 后应出勤 6h，实际打卡 7h（Required=6h, Credited=7h）：抽出 1h 超额补给 12/2
+        var days = new[]
+        {
+            new AttendanceRedistribution.DayHoursSnapshot(new DateOnly(2026, 12, 1), TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero),
+            new AttendanceRedistribution.DayHoursSnapshot(new DateOnly(2026, 12, 2), TimeSpan.Zero, TimeSpan.FromHours(1), TimeSpan.Zero),
+            new AttendanceRedistribution.DayHoursSnapshot(new DateOnly(2026, 12, 3), TimeSpan.FromHours(7), TimeSpan.FromHours(6), TimeSpan.Zero)
+        };
+
+        var result = AttendanceRedistribution.FillDeficitsWithExcess(
+            days,
+            EightHours,
+            new DateOnly(2026, 12, 3));
+
+        Assert.False(result.DisplayCreditedWorkTime.ContainsKey(new DateOnly(2026, 12, 1)));
+        Assert.Equal(TimeSpan.FromHours(1), result.DisplayCreditedWorkTime[new DateOnly(2026, 12, 2)]);
+        Assert.Equal(TimeSpan.FromHours(6), result.DisplayCreditedWorkTime[new DateOnly(2026, 12, 3)]);
+        Assert.Equal(TimeSpan.Zero, result.RemainingExcess);
+        Assert.Equal(TimeSpan.FromHours(1), result.TotalDeficitFilled);
+    }
 }

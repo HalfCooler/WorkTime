@@ -23,16 +23,16 @@ public sealed class DailyCalculationResult
     public TimeSpan? LastPunch { get; init; }
     public IReadOnlyList<LeaveSegment> LeaveSegments { get; init; } = [];
 
-    /// <summary>该日应出勤工时（在职工作日与入职首日工作日为 8h，非工作日为 0）。</summary>
+    /// <summary>该日应出勤工时（在职工作日与入职首日工作日基准 8h 扣除请假时长，全天请假与非工作日为 0）。</summary>
     public TimeSpan RequiredWorkTime { get; init; }
 
     /// <summary>纯打卡有效工时（含外出公干，扣除午休/晚休及与请假重叠时段，精确到秒）。</summary>
     public TimeSpan PunchedWorkTime { get; init; }
 
-    /// <summary>请假覆盖基准 8h 的有效时长（全天请假为 8h）。</summary>
+    /// <summary>请假占用基准 8h 的有效时长（全天请假为 8h），直接扣减当日应出勤工时与出勤上限。</summary>
     public TimeSpan LeaveCreditedTime { get; init; }
 
-    /// <summary>该日计入工时（Duration(W ∪ L)；全天请假与入职首日外出公干为 8h）。</summary>
+    /// <summary>该日实际计入工时（打卡 + 外出公干 + 迟到宽限，不含请假；入职首日外出公干为 8h，全天请假为 0）。</summary>
     public TimeSpan CreditedWorkTime { get; init; }
 
     /// <summary>
@@ -61,7 +61,7 @@ public sealed class DailyCalculationResult
 
     public bool HasPendingCoreAnomaly => HasCoreAnomaly && !AnomalyResolved;
 
-    /// <summary>请假折算的薪资扣减天数（请假有效时长 / 8h，全天请假为 1.0）。</summary>
+    /// <summary>请假折算扣减的应出勤上限天数（请假有效时长 / 8h，全天请假为 1.0）。</summary>
     public decimal LeaveSalaryDeductionDays { get; init; }
 
     /// <summary>考勤异常时段折算的薪资扣减天数（异常时长 / 8h；未通过请假或补卡消除前无法靠加班冲抵）。</summary>

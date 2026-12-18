@@ -47,7 +47,7 @@ public class DailyAttendance
     /// <summary>当日最后一次打卡时间（偏移量，05:00:00 ~ 28:59:59）。</summary>
     public TimeSpan? LastPunch { get; set; }
 
-    /// <summary>是否全天请假（工时计满勤 8h，薪资扣除 1 天出勤）。</summary>
+    /// <summary>是否全天请假（计 8h 请假，直接扣减当日应出勤工时与出勤上限）。</summary>
     public bool IsFullDayLeave { get; set; }
 
     /// <summary>考勤异常是否已在公司系统中处理完毕。</summary>

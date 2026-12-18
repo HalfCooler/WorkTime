@@ -187,9 +187,10 @@ public class AttendanceCalculatorTests
 
         var result = calc.CalculateDay(profile, date, record, referenceToday: new DateOnly(2026, 11, 11));
 
+        Assert.Equal(TimeSpan.FromHours(6), result.RequiredWorkTime);
         Assert.Equal(TimeSpan.FromHours(6), result.PunchedWorkTime);
         Assert.Equal(TimeSpan.FromHours(2), result.LeaveCreditedTime);
-        Assert.Equal(TimeSpan.FromHours(8), result.CreditedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(6), result.CreditedWorkTime);
         Assert.Equal(TimeSpan.Zero, result.NetDelta);
         Assert.Equal(0.25m, result.LeaveSalaryDeductionDays);
         Assert.Equal(0.75m, result.BaseSalaryAttendanceDays);
@@ -222,9 +223,10 @@ public class AttendanceCalculatorTests
 
         var result = calc.CalculateDay(profile, date, record, referenceToday: new DateOnly(2026, 11, 11));
 
+        Assert.Equal(TimeSpan.FromHours(6), result.RequiredWorkTime);
         Assert.Equal(TimeSpan.FromHours(5), result.PunchedWorkTime); // 剔除与 10:00-12:00 请假重叠部分
         Assert.Equal(TimeSpan.FromHours(2), result.LeaveCreditedTime);
-        Assert.Equal(TimeSpan.FromHours(7), result.CreditedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(5), result.CreditedWorkTime);
         Assert.Equal(TimeSpan.Zero, result.AnomalyDuration);
         Assert.Equal(TimeSpan.FromHours(-1), result.NetDelta); // 8:00-9:00 计入 1h 欠工时
         Assert.Equal(0.25m, result.LeaveSalaryDeductionDays);
@@ -598,8 +600,9 @@ public class AttendanceCalculatorTests
         };
 
         var coreOnlyResult = calc.CalculateDay(profile, date, coreOnlyRecord, referenceToday: new DateOnly(2026, 11, 11));
+        Assert.Equal(TimeSpan.FromHours(1), coreOnlyResult.RequiredWorkTime);
         Assert.Equal(TimeSpan.FromHours(7), coreOnlyResult.LeaveCreditedTime);
-        Assert.Equal(TimeSpan.FromHours(7), coreOnlyResult.CreditedWorkTime);
+        Assert.Equal(TimeSpan.Zero, coreOnlyResult.CreditedWorkTime);
         Assert.Equal(TimeSpan.Zero, coreOnlyResult.AnomalyDuration);
         Assert.Equal(TimeSpan.FromHours(-1), coreOnlyResult.NetDelta); // 08:00-09:00 欠 1h
         Assert.Equal(AnomalyFlags.PartialLeave, coreOnlyResult.Anomalies); // 不报 MissingPunch
@@ -621,7 +624,9 @@ public class AttendanceCalculatorTests
         };
 
         var fullManualResult = calc.CalculateDay(profile, date, fullManualRecord, referenceToday: new DateOnly(2026, 11, 11));
+        Assert.Equal(TimeSpan.Zero, fullManualResult.RequiredWorkTime);
         Assert.Equal(TimeSpan.FromHours(8), fullManualResult.LeaveCreditedTime);
+        Assert.Equal(TimeSpan.Zero, fullManualResult.CreditedWorkTime);
         Assert.Equal(TimeSpan.Zero, fullManualResult.NetDelta);
         Assert.Equal(AnomalyFlags.None, fullManualResult.Anomalies);
     }
@@ -1007,5 +1012,72 @@ public class AttendanceCalculatorTests
         Assert.True(summary.NetBalanceSoFar > TimeSpan.Zero);
         Assert.Equal(summary.PayDays, summary.ExpectedAttendanceDays);
         Assert.Equal(10000.00m, summary.ExpectedPreTaxPay);
+    }
+
+    /// <summary>
+    /// 全天请假（计 8h，含弹性时段）：直接扣减当日应出勤上限至 0，不计入欠工时，也不能被当月其他日期加班补回；
+    /// 仅请核心时段 09:00-17:30（未请到弹性 1h）：弹性 1h 留在应出勤工时内，可被当月其他日期多余工时补齐。
+    /// </summary>
+    [Fact]
+    public void FullDayLeave_AndFlexibleHourRule_ReducesAttendanceCapAndCannotBeOffsetByOvertime()
+    {
+        var calc = CreateCalculator();
+        var profile = new InternProfile
+        {
+            HireDate = new DateOnly(2026, 11, 2),
+            LeaveDate = new DateOnly(2026, 11, 5), // 11/2 入职(1d)，11/3、11/4、11/5 应打卡(3d)
+            MonthlyAllowance = 8400m
+        };
+
+        var records = new Dictionary<DateOnly, DailyAttendance>
+        {
+            // 11/3：全天请假（扣减 8h 应出勤上限，计入 0h，不欠工时，也补不了）
+            [new DateOnly(2026, 11, 3)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 3),
+                IsFullDayLeave = true
+            },
+            // 11/4：仅请核心时段 09:00-17:30（7h，未请到弹性 1h，应出勤 1h，欠 1h，可由其他日期多余工时补）
+            [new DateOnly(2026, 11, 4)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 4),
+                LeaveSegments =
+                [
+                    new LeaveSegment
+                    {
+                        WorkDate = new DateOnly(2026, 11, 4),
+                        StartOffset = TimeSpan.FromHours(9),
+                        EndOffset = new TimeSpan(17, 30, 0)
+                    }
+                ]
+            },
+            // 11/5：打卡 08:00-22:00（12h，多出 4h；只能补 11/4 未请到的弹性 1h，不能补 11/3 全天请假或 11/4 的 7h 请假）
+            [new DateOnly(2026, 11, 5)] = new DailyAttendance
+            {
+                WorkDate = new DateOnly(2026, 11, 5),
+                FirstPunch = TimeSpan.FromHours(8),
+                LastPunch = TimeSpan.FromHours(22)
+            }
+        };
+
+        var fullLeaveDay = calc.CalculateDay(profile, new DateOnly(2026, 11, 3), records[new DateOnly(2026, 11, 3)], new DateOnly(2026, 11, 10));
+        Assert.Equal(TimeSpan.Zero, fullLeaveDay.RequiredWorkTime);
+        Assert.Equal(TimeSpan.Zero, fullLeaveDay.CreditedWorkTime);
+        Assert.Equal(TimeSpan.FromHours(8), fullLeaveDay.LeaveCreditedTime);
+        Assert.Equal(TimeSpan.Zero, fullLeaveDay.NetDelta);
+        Assert.Equal(1.0m, fullLeaveDay.LeaveSalaryDeductionDays);
+        Assert.Equal(0m, fullLeaveDay.BaseSalaryAttendanceDays);
+
+        var summary = calc.CalculateMonthSummary(profile, 2026, 11, records, referenceToday: new DateOnly(2026, 11, 10));
+        // 总应出勤目标 = 8h(11/2入职) + 0h(11/3全天假) + 1h(11/4未请到的弹性1h) + 8h(11/5) = 17h
+        Assert.Equal(TimeSpan.FromHours(17), summary.TargetWorkTime);
+        // 已计入有效工时 = 8h(11/2入职) + 0h(11/3) + 0h(11/4) + 12h(11/5) = 20h
+        Assert.Equal(TimeSpan.FromHours(20), summary.CreditedWorkTimeSoFar);
+        // 净盈亏 = 0(11/3) - 1h(11/4) + 4h(11/5) = +3h（11/4 的 1h 已被补齐）
+        Assert.Equal(TimeSpan.FromHours(3), summary.NetBalanceSoFar);
+        Assert.Equal(0m, summary.DeficitDeductionDays);
+        Assert.Equal(1.875m, summary.LeaveDeductionDays); // 1.0 + 0.875
+        // 实际出勤上限 = 1(入职) + 3(应打卡工作日) - 1.875(请假) = 2.125 天（加班无法突破请假扣减后的上限）
+        Assert.Equal(2.125m, summary.ExpectedAttendanceDays);
     }
 }

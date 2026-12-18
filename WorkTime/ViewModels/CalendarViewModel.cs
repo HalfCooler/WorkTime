@@ -95,10 +95,10 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
             HoursText = string.Empty;
             StatusColor = "#64748B";
         }
-        else if (calc.IsFullDayLeave || calc.LeaveCreditedTime >= calc.RequiredWorkTime && calc.RequiredWorkTime > TimeSpan.Zero)
+        else if (calc.IsFullDayLeave || (calc.LeaveCreditedTime > TimeSpan.Zero && calc.RequiredWorkTime == TimeSpan.Zero))
         {
             ShortTag = "请假";
-            HoursText = isSpreadPreview ? FormatHours(creditedForDisplay) : "满勤";
+            HoursText = "全天";
             StatusColor = "#3B82F6";
         }
         else if (calc.HasPendingCoreAnomaly)
@@ -113,7 +113,7 @@ public sealed partial class CalendarDayCellViewModel : ObservableObject
             HoursText = creditedForDisplay > TimeSpan.Zero ? FormatHours(creditedForDisplay) : "假";
             StatusColor = "#F59E0B";
         }
-        else if (creditedForDisplay > TimeSpan.Zero || calc.CreditedWorkTime > TimeSpan.Zero)
+        else if (creditedForDisplay > TimeSpan.Zero || calc.CreditedWorkTime > TimeSpan.Zero || calc.LeaveCreditedTime > TimeSpan.Zero)
         {
             ShortTag = displayNetDelta < TimeSpan.Zero ? "欠" : "满";
             HoursText = FormatHours(creditedForDisplay);
@@ -324,11 +324,14 @@ public partial class CalendarViewModel : ViewModelBase
         }
         else if (calc.IsActive)
         {
+            var requiredPart = calc.LeaveCreditedTime > TimeSpan.Zero
+                ? $" | 应出勤：{TimeInterval.FormatDuration(calc.RequiredWorkTime)}"
+                : string.Empty;
             var anomalyPart = calc.AnomalyDuration > TimeSpan.Zero
                 ? $" | 异常时段：{TimeInterval.FormatDuration(calc.AnomalyDuration)}"
                 : string.Empty;
             SelectedDaySummaryText =
-                $"打卡：{TimeInterval.FormatDuration(calc.PunchedWorkTime)} | 请假：{TimeInterval.FormatDuration(calc.LeaveCreditedTime)}{anomalyPart} | 计入：{TimeInterval.FormatDuration(calc.CreditedWorkTime)} | 盈亏：{TimeInterval.FormatDuration(calc.NetDelta, showSign: true)}";
+                $"打卡：{TimeInterval.FormatDuration(calc.PunchedWorkTime)} | 请假：{TimeInterval.FormatDuration(calc.LeaveCreditedTime)}{requiredPart}{anomalyPart} | 计入：{TimeInterval.FormatDuration(calc.CreditedWorkTime)} | 盈亏：{TimeInterval.FormatDuration(calc.NetDelta, showSign: true)}";
         }
         else
         {

@@ -219,7 +219,7 @@ public partial class TodayViewModel : ViewModelBase
 
         if (_todayRecord.IsFullDayLeave)
         {
-            LiveWorkedDisplay = "8h 00m 00s（全天请假）";
+            LiveWorkedDisplay = "0h 00m 00s（全天请假）";
             return;
         }
 
@@ -229,21 +229,39 @@ public partial class TodayViewModel : ViewModelBase
             return;
         }
 
+        var rules = _state.Profile.RuleConfig ?? AttendanceRuleConfig.CreateDefault();
         var endOffset = _todayRecord.LastPunch ?? (nowOffset > _todayRecord.FirstPunch ? nowOffset : _todayRecord.FirstPunch);
-        var workedIntervals = new List<TimeInterval>();
+        var rawPunchIntervals = new List<TimeInterval>();
         if (_todayRecord.FirstPunch.HasValue && endOffset.HasValue && endOffset.Value > _todayRecord.FirstPunch.Value)
         {
-            workedIntervals = IntervalMath.Subtract(
+            rawPunchIntervals = IntervalMath.Subtract(
                 [new TimeInterval(_todayRecord.FirstPunch.Value, endOffset.Value)],
-                IntervalMath.RestIntervals);
+                rules.RestIntervals);
         }
 
+        var businessTripIntervals = IntervalMath.Subtract(
+            _todayRecord.LeaveSegments.Where(s => s.Kind == LeaveSegmentKind.BusinessTrip).Select(s => s.ToInterval()),
+            rules.RestIntervals);
         var leaveIntervals = IntervalMath.Intersect(
-            _todayRecord.LeaveSegments.Select(s => s.ToInterval()),
-            IntervalMath.StandardWorkIntervals);
+            _todayRecord.LeaveSegments.Where(s => s.Kind == LeaveSegmentKind.Leave).Select(s => s.ToInterval()),
+            rules.StandardWorkIntervals);
 
-        var credited = IntervalMath.TotalDuration(IntervalMath.Union(workedIntervals, leaveIntervals));
-        LiveWorkedDisplay = TimeInterval.FormatDuration(credited);
+        var workedIntervals = IntervalMath.Subtract(
+            IntervalMath.Union(rawPunchIntervals, businessTripIntervals),
+            leaveIntervals);
+        var worked = IntervalMath.TotalDuration(workedIntervals);
+        var leaveDuration = IntervalMath.TotalDuration(leaveIntervals);
+        if (leaveDuration > TimeSpan.Zero)
+        {
+            var required = rules.StandardDailyHours > leaveDuration
+                ? rules.StandardDailyHours - leaveDuration
+                : TimeSpan.Zero;
+            LiveWorkedDisplay = $"{TimeInterval.FormatDuration(worked)}（应出勤 {TimeInterval.FormatDuration(required)}）";
+        }
+        else
+        {
+            LiveWorkedDisplay = TimeInterval.FormatDuration(worked);
+        }
     }
 
     private void UpdateDayBadge(DailyCalculationResult calc)
@@ -386,7 +404,7 @@ public partial class TodayViewModel : ViewModelBase
 
         record.IsFullDayLeave = value;
         _state.SaveAttendance(record);
-        StatusMessage = value ? "已设为全天请假（考勤计满勤，薪资扣 1 天）。" : "已取消全天请假。";
+        StatusMessage = value ? "已设为全天请假（扣减当日 8h 应出勤上限，不计入欠工时）。" : "已取消全天请假。";
     }
 
     partial void OnAnomalyResolvedChanged(bool value)

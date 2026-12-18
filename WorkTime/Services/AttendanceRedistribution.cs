@@ -20,9 +20,9 @@ public static class AttendanceRedistribution
         TimeSpan TotalDeficitFilled);
 
     /// <summary>
-    /// 先取出截止日（含）内超过标准日工时的部分，再按日期从头到尾逐日补齐欠工时；
+    /// 先取出截止日（含）内超过当日应出勤工时（RequiredWorkTime）的部分，再按日期从头到尾逐日补齐欠工时；
     /// 补不完的超额作为 RemainingExcess（可继续抵消）。
-    /// 欠工时按 HR 口径：max(0, Required - Credited - Anomaly)，异常时段不靠加班冲抵。
+    /// 欠工时按 HR 口径：max(0, Required - Credited - Anomaly)，异常时段与请假扣减均不靠加班冲抵。
     /// </summary>
     public static FillDeficitResult FillDeficitsWithExcess(
         IReadOnlyList<DayHoursSnapshot> days,
@@ -34,9 +34,8 @@ public static class AttendanceRedistribution
             throw new ArgumentOutOfRangeException(nameof(standardDailyHours));
         }
 
-        var standardSeconds = (long)Math.Round(standardDailyHours.TotalSeconds);
         var ordered = days
-            .Where(d => d.Date <= cutoffDate && d.RequiredWorkTime > TimeSpan.Zero)
+            .Where(d => d.Date <= cutoffDate && (d.RequiredWorkTime > TimeSpan.Zero || d.CreditedWorkTime > TimeSpan.Zero))
             .OrderBy(d => d.Date)
             .ToList();
 
@@ -56,12 +55,13 @@ public static class AttendanceRedistribution
         for (var i = 0; i < ordered.Count; i++)
         {
             var credited = Math.Max(0L, (long)Math.Round(ordered[i].CreditedWorkTime.TotalSeconds));
-            if (credited > standardSeconds)
+            var required = Math.Max(0L, (long)Math.Round(ordered[i].RequiredWorkTime.TotalSeconds));
+            if (credited > required)
             {
-                var excess = credited - standardSeconds;
+                var excess = credited - required;
                 poolSeconds += excess;
                 peeledSeconds += excess;
-                displaySeconds[i] = standardSeconds;
+                displaySeconds[i] = required;
             }
             else
             {

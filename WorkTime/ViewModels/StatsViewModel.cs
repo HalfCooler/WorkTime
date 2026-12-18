@@ -254,10 +254,20 @@ public partial class StatsViewModel : ViewModelBase
             d.DayKind == DayKind.Workday && d.Date.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday));
         PayDaysBreakdownText =
             $"当月计薪日：{monthSummary.PayDays} 天（法定节假日 {monthHolidays} + 正常工作日 {monthNormalWorkdays} + 调休补班 {monthMakeupWorkdays}，双休/连休不计）";
+        var effectivePaidWorkdays = Math.Max(0m, monthSummary.PaidActiveWorkdays - monthSummary.LeaveDeductionDays);
         var unpaidPrePayWorkdays = Math.Max(0, monthSummary.ActiveWorkdays - monthSummary.PaidActiveWorkdays);
-        var unpaidPrePayPart = unpaidPrePayWorkdays > 0
-            ? $" - 起薪前不计薪 {unpaidPrePayWorkdays}"
-            : string.Empty;
+        var workdayDetails = new List<string>();
+        if (unpaidPrePayWorkdays > 0)
+        {
+            workdayDetails.Add($"起薪前 -{unpaidPrePayWorkdays}");
+        }
+        if (monthSummary.LeaveDeductionDays > 0m)
+        {
+            workdayDetails.Add($"请假 -{monthSummary.LeaveDeductionDays:0.##}");
+        }
+        var workdayPart = workdayDetails.Count > 0
+            ? $"应打卡工作日 {effectivePaidWorkdays:0.##}（原 {monthSummary.ActiveWorkdays}，{string.Join("，", workdayDetails)}）"
+            : $"应打卡工作日 {monthSummary.ActiveWorkdays}";
         var onboardingSalaryPart = monthSummary.ActiveOnboardingPayDays > 0
             ? $" + 入职首日 {monthSummary.ActiveOnboardingPayDays}"
             : string.Empty;
@@ -265,7 +275,7 @@ public partial class StatsViewModel : ViewModelBase
             ? $" - 异常时段 {monthSummary.AnomalyDeductionDays:0.##}"
             : string.Empty;
         ActualAttendanceBreakdownText =
-            $"实际出勤：{monthSummary.ExpectedAttendanceDays:0.##} 天（应打卡工作日 {monthSummary.ActiveWorkdays}{unpaidPrePayPart}{onboardingSalaryPart} + 在职法定节假日 {monthSummary.ActiveStatutoryHolidays} - 请假 {monthSummary.LeaveDeductionDays:0.##}{anomalySalaryPart} - 净欠工时折算 {monthSummary.DeficitDeductionDays:0.##}）";
+            $"实际出勤：{monthSummary.ExpectedAttendanceDays:0.##} 天（{workdayPart}{onboardingSalaryPart} + 在职法定节假日 {monthSummary.ActiveStatutoryHolidays}{anomalySalaryPart} - 净欠工时折算 {monthSummary.DeficitDeductionDays:0.##}）";
         var ratio = monthSummary.PayDays > 0
             ? monthSummary.ExpectedAttendanceDays / monthSummary.PayDays * 100m
             : 0m;

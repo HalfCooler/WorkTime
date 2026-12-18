@@ -142,7 +142,7 @@ public sealed class AttendanceCalculator
 
         if (isFullDayLeave)
         {
-            // 全天请假：考勤工时计满勤（不欠工时），起薪日及之后薪资扣 1.0 天
+            // 全天请假（计 8h，含弹性时段）：直接扣减当日应出勤工时与出勤上限至 0，不计入欠工时，也无法用其他日期工时补回
             return new DailyCalculationResult
             {
                 Date = date,
@@ -153,10 +153,10 @@ public sealed class AttendanceCalculator
                 FirstPunch = firstPunch,
                 LastPunch = lastPunch,
                 LeaveSegments = leaveSegments,
-                RequiredWorkTime = standardDailyHours,
+                RequiredWorkTime = TimeSpan.Zero,
                 PunchedWorkTime = TimeSpan.Zero,
                 LeaveCreditedTime = standardDailyHours,
-                CreditedWorkTime = standardDailyHours,
+                CreditedWorkTime = TimeSpan.Zero,
                 Anomalies = AnomalyFlags.None,
                 AnomalyResolved = record?.AnomalyResolved ?? false,
                 LeaveSalaryDeductionDays = isBeforePayStart ? 0m : 1.0m,
@@ -164,12 +164,26 @@ public sealed class AttendanceCalculator
             };
         }
 
+        // 计算有效请假区间 L = Leave ∩ StandardWorkIntervals（不含外出公干）
+        // 请假了几个小时，就扣减几个小时当日应出勤工时（实际出勤上限）
+        var rawLeaveIntervals = leaveSegments
+            .Where(s => s.Kind == LeaveSegmentKind.Leave)
+            .Select(s => s.ToInterval());
+        var creditedLeaveIntervals = IntervalMath.Intersect(rawLeaveIntervals, standardWorkIntervals);
+        var leaveCreditedTime = IntervalMath.TotalDuration(creditedLeaveIntervals);
+        var requiredWorkTime = standardDailyHours > leaveCreditedTime
+            ? standardDailyHours - leaveCreditedTime
+            : TimeSpan.Zero;
+        var dailySeconds = standardDailyHours > TimeSpan.Zero ? (decimal)standardDailyHours.TotalSeconds : 28800m;
+        var leaveDeductionDays = isBeforePayStart ? 0m : (decimal)leaveCreditedTime.TotalSeconds / dailySeconds;
+
         var isFinalized = date < referenceToday || (date == referenceToday && (treatTodayAsFinalized || lastPunch.HasValue));
         var isTodayPendingLastPunch = date == referenceToday && !isFinalized;
 
-        // v2 规则：当日如果没有末次打卡时间，先不计算当日工时、异常与扣薪（有末次打卡才结算）
+        // v2 规则：当日如果没有末次打卡时间，先不计算当日打卡工时与异常（有末次打卡才结算）；但已设置的请假仍扣减当日应出勤上限
         if (isTodayPendingLastPunch)
         {
+            var pendingBaseSalaryDays = isBeforePayStart ? 0m : Math.Max(0m, 1.0m - leaveDeductionDays);
             return new DailyCalculationResult
             {
                 Date = date,
@@ -179,20 +193,20 @@ public sealed class AttendanceCalculator
                 FirstPunch = firstPunch,
                 LastPunch = lastPunch,
                 LeaveSegments = leaveSegments,
-                RequiredWorkTime = standardDailyHours,
+                RequiredWorkTime = requiredWorkTime,
                 PunchedWorkTime = TimeSpan.Zero,
-                LeaveCreditedTime = TimeSpan.Zero,
+                LeaveCreditedTime = leaveCreditedTime,
                 CreditedWorkTime = TimeSpan.Zero,
                 AnomalyDuration = TimeSpan.Zero,
                 Anomalies = AnomalyFlags.None,
                 AnomalyResolved = record?.AnomalyResolved ?? false,
-                LeaveSalaryDeductionDays = 0m,
+                LeaveSalaryDeductionDays = leaveDeductionDays,
                 AnomalySalaryDeductionDays = 0m,
-                BaseSalaryAttendanceDays = isBeforePayStart ? 0m : 1.0m
+                BaseSalaryAttendanceDays = pendingBaseSalaryDays
             };
         }
 
-        // 计算有效打卡区间、外出公干区间（计入打卡时间）与有效请假区间
+        // 计算有效打卡区间与外出公干区间（计入打卡时间）
         var hasValidPunchPair = firstPunch.HasValue && lastPunch.HasValue && lastPunch.Value > firstPunch.Value;
         var rawPunchIntervals = new List<TimeInterval>();
         if (hasValidPunchPair)
@@ -205,12 +219,6 @@ public sealed class AttendanceCalculator
             leaveSegments.Where(s => s.Kind == LeaveSegmentKind.BusinessTrip).Select(s => s.ToInterval()),
             restIntervals);
         var rawWorkedIntervals = IntervalMath.Union(rawPunchIntervals, businessTripIntervals);
-
-        // 计算有效请假区间 L = Leave ∩ StandardWorkIntervals（不含外出公干）
-        var rawLeaveIntervals = leaveSegments
-            .Where(s => s.Kind == LeaveSegmentKind.Leave)
-            .Select(s => s.ToInterval());
-        var creditedLeaveIntervals = IntervalMath.Intersect(rawLeaveIntervals, standardWorkIntervals);
 
         // 剔除与有效请假重叠的打卡时段，避免盘中请假重复计入纯打卡时长
         var workedIntervals = IntervalMath.Subtract(rawWorkedIntervals, creditedLeaveIntervals);
@@ -227,13 +235,12 @@ public sealed class AttendanceCalculator
             graceIntervals = IntervalMath.Subtract(rawGrace, IntervalMath.Union(workedIntervals, creditedLeaveIntervals));
         }
 
-        var coveredIntervals = IntervalMath.Union(
-            IntervalMath.Union(workedIntervals, creditedLeaveIntervals),
-            graceIntervals);
+        // 请假不再计入“计入工时”，而是直接扣减 RequiredWorkTime；异常检测时仍以 打卡 ∪ 请假 ∪ 宽限 判定核心工时覆盖
+        var creditedWorkIntervals = IntervalMath.Union(workedIntervals, graceIntervals);
+        var coveredIntervals = IntervalMath.Union(creditedWorkIntervals, creditedLeaveIntervals);
 
         var punchedWorkTime = IntervalMath.TotalDuration(workedIntervals);
-        var leaveCreditedTime = IntervalMath.TotalDuration(creditedLeaveIntervals);
-        var creditedWorkTime = IntervalMath.TotalDuration(coveredIntervals);
+        var creditedWorkTime = IntervalMath.TotalDuration(creditedWorkIntervals);
 
         // 考勤异常检测与异常时段时长计算（按 HR 规则一：异常时段不计入欠工时）
         var hasEffectiveWork = hasValidPunchPair || businessTripIntervals.Count > 0;
@@ -248,8 +255,6 @@ public sealed class AttendanceCalculator
             leaveCreditedTime,
             isFinalized);
 
-        var dailySeconds = standardDailyHours > TimeSpan.Zero ? (decimal)standardDailyHours.TotalSeconds : 28800m;
-        var leaveDeductionDays = isBeforePayStart ? 0m : (decimal)leaveCreditedTime.TotalSeconds / dailySeconds;
         var anomalyDeductionDays = isBeforePayStart ? 0m : (decimal)anomalyDuration.TotalSeconds / dailySeconds;
         var baseSalaryDays = isBeforePayStart ? 0m : Math.Max(0m, 1.0m - leaveDeductionDays - anomalyDeductionDays);
 
@@ -262,7 +267,7 @@ public sealed class AttendanceCalculator
             FirstPunch = firstPunch,
             LastPunch = lastPunch,
             LeaveSegments = leaveSegments,
-            RequiredWorkTime = standardDailyHours,
+            RequiredWorkTime = requiredWorkTime,
             PunchedWorkTime = punchedWorkTime,
             LeaveCreditedTime = leaveCreditedTime,
             CreditedWorkTime = creditedWorkTime,
@@ -525,7 +530,7 @@ public sealed class AttendanceCalculator
         var anomalySoFarSeconds = 0L;
         var netBalanceSoFarSeconds = 0L;
         var remainingWorkdaysCount = 0;
-        var remainingFutureLeaveSeconds = 0L;
+        var remainingFutureOnboardingSeconds = 0L;
         var remainingFutureAnomalySeconds = 0L;
 
         var leaveDeductionDays = 0m;
@@ -562,7 +567,7 @@ public sealed class AttendanceCalculator
                     }
                     else
                     {
-                        remainingFutureLeaveSeconds += (long)dayResult.CreditedWorkTime.TotalSeconds;
+                        remainingFutureOnboardingSeconds += (long)dayResult.CreditedWorkTime.TotalSeconds;
                     }
                 }
 
@@ -622,8 +627,8 @@ public sealed class AttendanceCalculator
             else
             {
                 // 今天（尚未打末次卡时）与未来工作日：
-                // 1. 全天请假或手填请假已覆盖满基准工时：归入未来请假覆盖工时（不提前虚增“已累计工时”），不计入剩余待打卡天数；
-                // 2. 仅覆盖全部核心时段（如 09:00-17:30 共 7h）且当日未打卡：当天不需来打卡，核心请假时长归入未来请假覆盖，剩余弹性工时均摊到其他工作日。
+                // 1. 全天请假或手填请假已扣完当日应出勤工时（RequiredWorkTime == 0）：不计入剩余待打卡天数；
+                // 2. 仅覆盖全部核心时段（如 09:00-17:30 共 7h）且当日未打卡：当天不需来打卡，未请到的弹性 1h 已留在 RequiredWorkTime 中，均摊到其他工作日。
                 var creditedLeaveIntervals = IntervalMath.Intersect(
                     dayResult.LeaveSegments.Where(s => s.Kind == LeaveSegmentKind.Leave).Select(s => s.ToInterval()),
                     standardWorkIntervals);
@@ -631,38 +636,30 @@ public sealed class AttendanceCalculator
                     && dayResult.LeaveCreditedTime > TimeSpan.Zero
                     && IntervalMath.Subtract(coreWorkIntervals, creditedLeaveIntervals).Count == 0;
                 var isOffAllDayByLeave = dayResult.IsFullDayLeave
-                    || dayResult.LeaveCreditedTime >= dayResult.RequiredWorkTime
+                    || dayResult.RequiredWorkTime <= TimeSpan.Zero
                     || (isAllCoreCoveredByLeave && !dayResult.FirstPunch.HasValue);
 
-                if (isOffAllDayByLeave)
-                {
-                    var coveredLeaveSec = dayResult.IsFullDayLeave
-                        ? (long)standardDailyHours.TotalSeconds
-                        : (long)dayResult.LeaveCreditedTime.TotalSeconds;
-                    remainingFutureLeaveSeconds += coveredLeaveSec;
-                }
-                else
+                if (!isOffAllDayByLeave)
                 {
                     remainingWorkdaysCount++;
-                    remainingFutureLeaveSeconds += (long)dayResult.LeaveCreditedTime.TotalSeconds;
                     remainingFutureAnomalySeconds += (long)dayResult.AnomalyDuration.TotalSeconds;
                 }
             }
         }
 
         // 距离满勤（0 欠工时）还差多少打卡工时：
-        // = 总目标 - 已累计计入工时 - 已发生异常时段(不计欠工时) - 未来/今日已请假覆盖工时 - 今日已发生迟到异常时段
+        // = 扣除请假后的总应出勤目标 - 已累计有效工时 - 已发生异常时段(不计欠工时) - 未来入职首日公干工时 - 今日已发生迟到异常时段
         var remainingSeconds = Math.Max(
             0L,
-            targetSeconds - creditedSoFarSeconds - anomalySoFarSeconds - remainingFutureLeaveSeconds - remainingFutureAnomalySeconds);
+            targetSeconds - creditedSoFarSeconds - anomalySoFarSeconds - remainingFutureOnboardingSeconds - remainingFutureAnomalySeconds);
         TimeSpan? averageDaily = remainingWorkdaysCount > 0
             ? TimeSpan.FromSeconds((long)Math.Ceiling((double)remainingSeconds / remainingWorkdaysCount))
             : null;
 
-        // 薪资净欠工时扣减：仅当净盈亏为负时按 欠工时/基准日工时 扣减实际出勤天数（异常时段已独立扣减，不会被加班冲抵；加班封顶 100%）
+        // 薪资净欠工时扣减：请假已直接扣减应打卡工作日（实际出勤上限），仅当净盈亏为负时按 欠工时/基准日工时 扣减（异常时段已独立扣减，不会被加班冲抵；加班封顶上限）
         var deficitSecondsForSalary = netBalanceSoFarSeconds < 0 ? -netBalanceSoFarSeconds : 0L;
         var deficitDeductionDays = (decimal)deficitSecondsForSalary / dailySeconds;
-        var maxAttendanceDays = (decimal)(paidActiveWorkdays + activeOnboardingPayDays + activeStatutoryHolidays);
+        var maxAttendanceDays = Math.Max(0m, paidActiveWorkdays - leaveDeductionDays + activeOnboardingPayDays + activeStatutoryHolidays);
         var expectedAttendanceDays = Math.Min(maxAttendanceDays, Math.Max(0m, baseSalaryAttendanceDays - deficitDeductionDays));
 
         var effectivePayDays = overrideMonthPayDays ?? payDaysInRange;

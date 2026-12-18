@@ -178,7 +178,7 @@
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Text="今日请假设置" Classes="card-title" VerticalAlignment="Center" />
-            <CheckBox Grid.Column="1" IsChecked="{Binding IsFullDayLeave}" Content="全天请假（计满勤）" />
+            <CheckBox Grid.Column="1" IsChecked="{Binding IsFullDayLeave}" Content="全天请假（扣 8h 上限）" />
           </Grid>
 
           <StackPanel Spacing="8" IsEnabled="{Binding !IsFullDayLeave}">
